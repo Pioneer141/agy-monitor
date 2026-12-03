@@ -13,6 +13,15 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.4",
+    date: "2026-12-03",
+    title: "内存管理首屏重构与吸纳 PR #14（根治极简纯色底合成器闪烁条纹）",
+    items: [
+      "【内存首屏】重构 **「AGY 内存管理」** 弹窗信息层级：**「AGY 宿主深度瘦身」**（Go / GPU / V8 上限与零侵入 Go 命令）与 **「自动优化」** 直接置顶首屏零滚动可见；精简冗余长文案，将原本霸屏的大块诊断横幅压缩为 **单行紧凑预警条** 并与进程明细一起下放。",
+      "【根治闪烁】吸纳 **PR #14（`@GreenNa717`）** 并补齐桌宠分页：将极简新版（`html.ui-minimal`）顶栏、通用、掌握、美化与桌宠共 6 处容器的 `backdrop-filter` 统一收口到壁纸模式（并补齐 `isolation: isolate`），彻底消除无壁纸纯色底在 Windows Chromium 合成器分块处产生的 **垂直闪烁亮线伪影** 并减少 GPU 纹理回读。",
+    ],
+  },
+  {
     version: "1.4.3",
     date: "2026-12-03",
     title: "53 周热力图、`Ctrl+K` 全会话搜索、真实 model_id 分组与核心工具 Eager 加速",

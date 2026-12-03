@@ -1401,7 +1401,7 @@
                 <div class="other-about-brand-copy">
                   <div class="other-about-title-row">
                     <span class="other-about-name">AGY Console</span>
-                    <span class="other-about-ver" id="otherAboutVersion">v1.4.3</span>
+                    <span class="other-about-ver" id="otherAboutVersion">v1.4.4</span>
                     <span class="other-status-pill is-on" id="otherAboutStatusBadge" data-i18n="other.aboutLatest">已是最新</span>
                   </div>
                   <span class="other-about-tagline" data-i18n="other.aboutTagline">极简、低开销的 Antigravity 全能遥测、多账号、美化与性能增强控制台</span>
@@ -2461,19 +2461,19 @@
         <div class="modal-body memory-modal-body">
           <div class="mem-kpi-grid">
             <div class="mem-kpi-card">
-              <span class="mem-kpi-label" data-i18n="memory.kpiPrivateWs">AGY 专用物理内存</span>
+              <span class="mem-kpi-label" data-i18n="memory.kpiPrivateWs">物理内存</span>
               <span class="mem-kpi-val is-primary" id="memKpiPrivateWs">--</span>
             </div>
             <div class="mem-kpi-card">
-              <span class="mem-kpi-label" data-i18n="memory.kpiCommit">总提交内存</span>
+              <span class="mem-kpi-label" data-i18n="memory.kpiCommit">提交内存</span>
               <span class="mem-kpi-val" id="memKpiCommit">--</span>
             </div>
             <div class="mem-kpi-card">
-              <span class="mem-kpi-label" data-i18n="memory.kpiSystem">系统可用内存</span>
+              <span class="mem-kpi-label" data-i18n="memory.kpiSystem">系统可用</span>
               <span class="mem-kpi-val" id="memKpiSystem">--</span>
             </div>
             <div class="mem-kpi-card">
-              <span class="mem-kpi-label" data-i18n="memory.kpiFreed">最近已释放</span>
+              <span class="mem-kpi-label" data-i18n="memory.kpiFreed">最近释放</span>
               <span class="mem-kpi-val is-teal" id="memKpiFreed">--</span>
             </div>
           </div>
@@ -2483,78 +2483,70 @@
             <button class="mem-secondary-btn" id="memRestartCompanionsBtn" type="button" data-i18n="memory.restartCompanionsBtn">♻️ 重启伴侣进程</button>
           </div>
 
-          <div class="mem-diagnostics-list" id="memDiagnosticsList" hidden></div>
+          <!-- 首屏核心：AGY 宿主深度瘦身 -->
+          <section class="mem-section-card mem-settings-card mem-host-slim-card" id="memHostSlimSection" aria-label="宿主深度内存瘦身">
+            <label class="mem-host-slim-head mem-toggle-row">
+              <span class="mem-host-slim-title-group">
+                <span class="mem-section-title">AGY 宿主深度瘦身</span>
+                <span class="other-status-pill is-muted" id="memHostSlimBadge">未开启</span>
+              </span>
+              <input class="mem-toggle-input" id="memHostSlimToggle" type="checkbox" />
+            </label>
+            <div class="mem-toggle-desc mem-slim-note" id="memHostSlimDesc">Go / GPU / V8 内存软上限 · 重启 Antigravity 生效</div>
+            <div class="mem-slim-grid">
+              <div class="mem-threshold-bar">
+                <span class="mem-threshold-label">Go 服务</span>
+                <div class="mem-threshold-chips" id="memHostGoChips"></div>
+              </div>
+              <div class="mem-threshold-bar">
+                <span class="mem-threshold-label">GPU 纹理</span>
+                <div class="mem-threshold-chips" id="memHostGpuChips"></div>
+              </div>
+              <div class="mem-threshold-bar">
+                <span class="mem-threshold-label">V8 渲染堆</span>
+                <div class="mem-threshold-chips" id="memHostV8Chips"></div>
+              </div>
+            </div>
+            <div class="mem-host-slim-foot">
+              <label class="mem-inline-check" title="点「一键释放」时同步触发 session/字节码缓存清理与 V8 GC">
+                <input class="mem-toggle-input is-sm" id="memClearHostCacheToggle" type="checkbox" checked />
+                <span>释放时清宿主缓存</span>
+              </label>
+              <div class="mem-host-slim-env-row">
+                <button class="mem-threshold-chip" id="memCopyGoEnvBtn" type="button" title="不改 app.asar，直接写入系统用户级 GOMEMLIMIT/GOGC，防封全档可用">零侵入 Go 命令</button>
+                <button class="mem-threshold-chip" id="memCopyGoEnvResetBtn" type="button" title="复制还原 GOMEMLIMIT/GOGC 的 PowerShell 命令">还原</button>
+              </div>
+            </div>
+          </section>
 
+          <!-- 首屏次核心：自动优化策略（紧凑排布） -->
+          <section class="mem-section-card mem-settings-card mem-auto-card" aria-label="内存优化策略">
+            <label class="mem-toggle-row" title="减少主程序内存增长（仅停用旧版悬浮圆环）" data-i18n-title="memory.zeroUiaDesc">
+              <span class="mem-toggle-name" data-i18n="memory.zeroUiaLabel">禁用无障碍监听</span>
+              <input class="mem-toggle-input" id="memZeroUiaToggle" type="checkbox" />
+            </label>
+            <div class="mem-toggle-divider"></div>
+            <div class="mem-auto-trim-row">
+              <label class="mem-inline-check" title="内存超标时自动静默清理缓存" data-i18n-title="memory.autoTrimDesc">
+                <input class="mem-toggle-input is-sm" id="memAutoTrimToggle" type="checkbox" checked />
+                <span class="mem-toggle-name" data-i18n="memory.autoTrimLabel">超限自动释放</span>
+              </label>
+              <div class="mem-threshold-chips" id="memThresholdRow"></div>
+            </div>
+          </section>
+
+          <!-- 下放区：进程分类明细、单行预警提示与 Top 8 进程 -->
           <section class="mem-section-card" aria-label="分类内存占用">
             <div class="mem-section-title" data-i18n="memory.breakdownTitle">进程分类占用明细</div>
             <div class="mem-groups-list" id="memGroupsList"></div>
           </section>
 
+          <div class="mem-diagnostics-list" id="memDiagnosticsList" hidden></div>
+
           <details class="mem-procs-details">
             <summary class="mem-procs-summary" data-i18n="memory.topProcsTitle">查看高占用进程明细 (Top 8)</summary>
             <div class="mem-top-procs-list" id="memTopProcsList"></div>
           </details>
-
-          <section class="mem-section-card mem-settings-card" aria-label="内存优化策略">
-            <div class="mem-section-title" data-i18n="memory.settingsTitle">自动优化</div>
-            <label class="mem-toggle-row">
-              <span class="mem-toggle-copy">
-                <span class="mem-toggle-name" data-i18n="memory.zeroUiaLabel">禁用无障碍监听</span>
-                <span class="mem-toggle-desc" data-i18n="memory.zeroUiaDesc">减少主程序内存增长（仅停用旧版悬浮圆环）</span>
-              </span>
-              <input class="mem-toggle-input" id="memZeroUiaToggle" type="checkbox" />
-            </label>
-            <div class="mem-toggle-divider"></div>
-            <label class="mem-toggle-row">
-              <span class="mem-toggle-copy">
-                <span class="mem-toggle-name" data-i18n="memory.autoTrimLabel">超限时自动释放</span>
-                <span class="mem-toggle-desc" data-i18n="memory.autoTrimDesc">内存超标时自动静默清理缓存</span>
-              </span>
-              <input class="mem-toggle-input" id="memAutoTrimToggle" type="checkbox" checked />
-            </label>
-            <div class="mem-threshold-bar">
-              <span class="mem-threshold-label" data-i18n="memory.thresholdLabel">触发阈值</span>
-              <div class="mem-threshold-chips" id="memThresholdRow"></div>
-            </div>
-          </section>
-
-          <section class="mem-section-card mem-settings-card" id="memHostSlimSection" aria-label="宿主深度内存瘦身">
-            <div class="mem-host-slim-head">
-              <div class="mem-section-title">宿主深度瘦身（真降提交内存）</div>
-              <span class="other-status-pill is-muted" id="memHostSlimBadge">未开启</span>
-            </div>
-            <label class="mem-toggle-row">
-              <span class="mem-toggle-copy">
-                <span class="mem-toggle-name">限制 Go / GPU / V8 内存上限</span>
-                <span class="mem-toggle-desc" id="memHostSlimDesc">给 language_server、GPU 与渲染器设软上限，重启 Antigravity 生效</span>
-              </span>
-              <input class="mem-toggle-input" id="memHostSlimToggle" type="checkbox" />
-            </label>
-            <div class="mem-threshold-bar">
-              <span class="mem-threshold-label">Go 语言服务 (GOMEMLIMIT)</span>
-              <div class="mem-threshold-chips" id="memHostGoChips"></div>
-            </div>
-            <div class="mem-threshold-bar">
-              <span class="mem-threshold-label">GPU 纹理上限</span>
-              <div class="mem-threshold-chips" id="memHostGpuChips"></div>
-            </div>
-            <div class="mem-threshold-bar">
-              <span class="mem-threshold-label">V8 渲染堆上限</span>
-              <div class="mem-threshold-chips" id="memHostV8Chips"></div>
-            </div>
-            <div class="mem-toggle-divider"></div>
-            <label class="mem-toggle-row">
-              <span class="mem-toggle-copy">
-                <span class="mem-toggle-name">释放时同步清空宿主缓存</span>
-                <span class="mem-toggle-desc">点「一键释放」时同步触发 session/字节码缓存清理与 V8 GC</span>
-              </span>
-              <input class="mem-toggle-input" id="memClearHostCacheToggle" type="checkbox" checked />
-            </label>
-            <div class="mem-host-slim-env-row">
-              <button class="mem-threshold-chip" id="memCopyGoEnvBtn" type="button" title="不改 app.asar，直接写入系统用户级 GOMEMLIMIT/GOGC，防封全档可用">复制零侵入 Go 瘦身命令</button>
-              <button class="mem-threshold-chip" id="memCopyGoEnvResetBtn" type="button" title="复制还原 GOMEMLIMIT/GOGC 的 PowerShell 命令">复制还原命令</button>
-            </div>
-          </section>
         </div>
         <div class="modal-footer memory-modal-footer">
           <span class="memory-footer-meta" id="memoryFooterMeta" data-i18n="memory.footerSafeNote">仅释放空闲缓存，不影响当前对话。</span>

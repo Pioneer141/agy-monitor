@@ -164,7 +164,10 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
   function renderDiagnostics(diags) {
     if (!diagnosticsList) return;
     diagnosticsList.textContent = "";
-    const items = Array.isArray(diags) ? diags : [];
+    const levelOrder = { danger: 0, warn: 1, info: 2 };
+    const items = (Array.isArray(diags) ? [...diags] : []).sort(
+      (a, b) => (levelOrder[a?.level] ?? 2) - (levelOrder[b?.level] ?? 2)
+    );
     if (items.length === 0) {
       diagnosticsList.hidden = true;
       return;
@@ -180,79 +183,58 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
 
       const titleEl = document.createElement("div");
       titleEl.className = "mem-diag-title";
-      const detailEl = document.createElement("div");
-      detailEl.className = "mem-diag-detail";
 
       const data = d.data || {};
+      let shortLine = "";
+      let fullTip = "";
       if (d.code === "uia_active_restart_hint") {
-        titleEl.textContent = tr("memory.diagUiaTitle", "主程序内存偏高（无障碍监听已开启）");
-        detailEl.textContent = tr(
-          "memory.diagUiaRestartDetail",
-          "主程序当前占 {mainMb}。已开启省内存开关，重启一次软件即可释放。",
-          { mainMb: formatMemDetail(data.mainMb), commitMb: formatMemDetail(data.mainCommitMb) }
-        );
+        shortLine = `${tr("memory.diagUiaTitle", "无障碍监听已开启")} · ${formatMemDetail(data.mainMb)}（重启生效）`;
+        fullTip = tr("memory.diagUiaRestartDetail", "主程序当前占 {mainMb}。已开启省内存开关，重启一次软件即可释放。", {
+          mainMb: formatMemDetail(data.mainMb),
+          commitMb: formatMemDetail(data.mainCommitMb),
+        });
       } else if (d.code === "uia_active_enable_zero_uia") {
-        titleEl.textContent = tr("memory.diagUiaTitle", "主程序内存偏高（无障碍监听已开启）");
-        detailEl.textContent = tr(
-          "memory.diagUiaEnableDetail",
-          "主程序当前占 {mainMb}，建议开启下方「禁用无障碍监听」防止内存持续上涨。",
-          { mainMb: formatMemDetail(data.mainMb) }
-        );
+        shortLine = `${tr("memory.diagUiaTitle", "无障碍监听已开启")} · ${formatMemDetail(data.mainMb)}`;
+        fullTip = tr("memory.diagUiaEnableDetail", "主程序当前占 {mainMb}，建议开启「禁用无障碍监听」防止内存持续上涨。", {
+          mainMb: formatMemDetail(data.mainMb),
+        });
       } else if (d.code === "companion_bloat") {
-        titleEl.textContent = tr("memory.diagCompanionTitle", "伴侣进程占用偏高：{name}", {
-          name: data.name || "agy_backdrop",
+        shortLine = `${data.name || "agy_backdrop"} · ${formatMemDetail(data.privateWsMb)} (${data.uptimeHours || 0}h)`;
+        fullTip = tr("memory.diagCompanionDetail", "当前占 {wsMb}（已运行 {hours}h），点重启可立即回落。", {
+          wsMb: formatMemDetail(data.privateWsMb),
+          commitMb: formatMemDetail(data.privateCommitMb),
+          hours: data.uptimeHours || 0,
         });
-        detailEl.textContent = tr(
-          "memory.diagCompanionDetail",
-          "当前占 {wsMb}（已运行 {hours}h），点重启可立即回落。",
-          {
-            wsMb: formatMemDetail(data.privateWsMb),
-            commitMb: formatMemDetail(data.privateCommitMb),
-            hours: data.uptimeHours || 0,
-          }
-        );
       } else if (d.code === "large_conv_db") {
-        titleEl.textContent = tr("memory.diagLargeDbTitle", "单个会话记录较大（{size}）", {
-          size: formatMemDetail(data.sizeMb),
-        });
-        detailEl.textContent = tr(
-          "memory.diagLargeDbDetail",
-          "超长对话会增加内存占用，建议执行 /compact 或开新对话。"
-        );
+        shortLine = `${tr("memory.diagLargeDbTitle", "单会话偏大（{size}）", { size: formatMemDetail(data.sizeMb) })} · 建议 /compact`;
+        fullTip = tr("memory.diagLargeDbDetail", "超长对话会增加内存占用，建议执行 /compact 或开新对话。");
       } else if (d.code === "many_renderers") {
-        titleEl.textContent = tr("memory.diagRenderersTitle", "后台视图进程较多（{count} 个）", {
-          count: data.count || 0,
+        shortLine = `${tr("memory.diagRenderersTitle", "渲染进程 {count} 个", { count: data.count || 0 })} · ${formatMemDetail(data.privateWsMb)}`;
+        fullTip = tr("memory.diagRenderersDetail", "共占 {wsMb}，关闭闲置标签或点上方「一键释放」即可。", {
+          wsMb: formatMemDetail(data.privateWsMb),
         });
-        detailEl.textContent = tr(
-          "memory.diagRenderersDetail",
-          "共占 {wsMb}，关闭闲置标签或点上方「一键释放」即可。",
-          { wsMb: formatMemDetail(data.privateWsMb) }
-        );
       } else if (d.code === "language_server_enable_slim") {
-        titleEl.textContent = `Go 语言服务内存偏高（提交 ${formatMemDetail(data.commitMb || data.wsMb)}）`;
-        detailEl.textContent = `建议开启下方「宿主深度瘦身」（GOMEMLIMIT=${data.goMemLimitMb || 512}M），或点「复制零侵入 Go 瘦身命令」，实测可真降 400–500 MB。`;
+        shortLine = `Go 语言服务提交 ${formatMemDetail(data.commitMb || data.wsMb)} · 建议开启上方深度瘦身`;
+        fullTip = `开启上方「AGY 宿主深度瘦身」（GOMEMLIMIT=${data.goMemLimitMb || 512}M）或使用零侵入 Go 命令。`;
       } else if (d.code === "language_server_restart_hint") {
-        titleEl.textContent = `Go 语言服务仍偏高（提交 ${formatMemDetail(data.commitMb || data.wsMb)}）`;
-        detailEl.textContent = `已配置 GOMEMLIMIT=${data.goMemLimitMb || 512}M，重启一次 Antigravity 即可让新堆上限生效。`;
+        shortLine = `Go 语言服务提交 ${formatMemDetail(data.commitMb || data.wsMb)} · 重启软件生效`;
+        fullTip = `已配置 GOMEMLIMIT=${data.goMemLimitMb || 512}M，重启一次 Antigravity 生效。`;
       } else if (d.code === "heavy_extensions") {
-        titleEl.textContent = `其他插件/MCP 子进程偏多（${data.count || 0} 个 · ${formatMemDetail(data.commitMb || data.wsMb)}）`;
-        detailEl.textContent = "在 Plugins Manager 中停用长期不用的 MCP 插件，可直接省下 150–300 MB 真实内存。";
+        shortLine = `其他插件进程 ${data.count || 0} 个 · ${formatMemDetail(data.commitMb || data.wsMb)}`;
+        fullTip = "停用长期不用的 MCP 插件可节省真实内存。";
       } else if (d.code === "high_system_pressure") {
-        titleEl.textContent = tr("memory.diagSysPressureTitle", "整机物理内存紧张（已用 {pct}%）", {
-          pct: data.loadPct || 0,
+        shortLine = `${tr("memory.diagSysPressureTitle", "系统内存紧张（{pct}%）", { pct: data.loadPct || 0 })} · 余 ${formatMemDetail(data.availableMb)}`;
+        fullTip = tr("memory.diagSysPressureDetail", "剩余可用仅 {avail} / {total}，建议立即释放。", {
+          avail: formatMemDetail(data.availableMb),
+          total: formatMemDetail(data.totalMb),
         });
-        detailEl.textContent = tr(
-          "memory.diagSysPressureDetail",
-          "系统剩余可用物理内存仅 {avail} / {total}，建议立即释放空闲工作集。",
-          { avail: formatMemDetail(data.availableMb), total: formatMemDetail(data.totalMb) }
-        );
       } else {
-        titleEl.textContent = String(d.code || d.id || "");
-        detailEl.textContent = "";
+        shortLine = String(d.code || d.id || "");
       }
 
+      titleEl.textContent = shortLine;
+      if (fullTip) card.title = fullTip;
       textWrap.appendChild(titleEl);
-      if (detailEl.textContent) textWrap.appendChild(detailEl);
       card.appendChild(textWrap);
 
       if (d.action === "restart_companions" || d.action === "optimize_now") {
@@ -465,8 +447,8 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
     }
     if (hostSlimDesc) {
       hostSlimDesc.textContent = slimBlocked
-        ? "当前防封等级禁用了主进程注入，参数无法随 app.asar 注入；可使用下方「零侵入 Go 瘦身命令」代替。"
-        : "给 language_server、GPU 与渲染器设软上限，真降 Private 提交内存（重启 Antigravity 生效）。";
+        ? "当前防封档禁用了注入，可使用右下角「零侵入 Go 命令」代替"
+        : "Go / GPU / V8 内存软上限 · 重启 Antigravity 生效";
     }
     if (hostSlimToggle) {
       hostSlimToggle.checked = Boolean(hostSlim.enabled);

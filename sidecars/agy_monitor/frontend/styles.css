@@ -9710,8 +9710,8 @@ body.host-backdrop-shared .mad-lightbox-img {
 .mem-kpi-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 9px 10px;
+  gap: 2px;
+  padding: 7px 10px;
   border-radius: calc(var(--ui-radius) - 2px);
   background: color-mix(in srgb, var(--bg-surface) 82%, transparent);
   border: 1px solid var(--border-hairline);
@@ -9793,7 +9793,7 @@ body.host-backdrop-shared .mad-lightbox-img {
 .mem-diagnostics-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .mem-diagnostics-list[hidden] {
@@ -9804,35 +9804,38 @@ body.host-backdrop-shared .mad-lightbox-img {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: calc(var(--ui-radius) - 2px);
-  background: color-mix(in srgb, var(--bg-surface) 84%, transparent);
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: calc(var(--ui-radius) - 3px);
+  background: color-mix(in srgb, var(--bg-surface) 82%, transparent);
   border: 1px solid var(--border-hairline);
-  border-left: 3px solid var(--accent-blue);
+  border-left: 2.5px solid var(--accent-blue);
 }
 
 .mem-diag-card.is-warn {
   border-left-color: var(--accent-amber);
-  background: color-mix(in srgb, var(--accent-amber) 7%, var(--bg-surface));
+  background: color-mix(in srgb, var(--accent-amber) 6%, var(--bg-surface));
 }
 
 .mem-diag-card.is-danger {
   border-left-color: var(--accent-danger);
-  background: color-mix(in srgb, var(--accent-danger) 9%, var(--bg-surface));
+  background: color-mix(in srgb, var(--accent-danger) 8%, var(--bg-surface));
 }
 
 .mem-diag-text {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
   min-width: 0;
+  flex: 1;
 }
 
 .mem-diag-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-strong);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mem-diag-detail {
@@ -10145,6 +10148,12 @@ body.host-backdrop-shared .mad-lightbox-img {
   cursor: not-allowed;
 }
 
+.mem-host-slim-card {
+  border-color: color-mix(in srgb, var(--accent-blue) 30%, var(--border-hairline));
+  background: color-mix(in srgb, var(--accent-blue) 4%, var(--bg-surface));
+  gap: 7px;
+}
+
 .mem-host-slim-head {
   display: flex;
   align-items: center;
@@ -10152,12 +10161,66 @@ body.host-backdrop-shared .mad-lightbox-img {
   gap: 8px;
 }
 
+.mem-host-slim-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mem-slim-note {
+  margin-top: -3px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.mem-slim-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mem-host-slim-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.mem-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mem-toggle-input.is-sm {
+  width: 14px;
+  height: 14px;
+}
+
 .mem-host-slim-env-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
-  padding-top: 2px;
+}
+
+.mem-auto-card {
+  gap: 7px;
+}
+
+.mem-auto-trim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .memory-modal-footer {

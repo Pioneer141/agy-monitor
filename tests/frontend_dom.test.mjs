@@ -2175,4 +2175,17 @@ test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent soli
     css,
     /html\.ui-minimal\s+body\.has-wallpaper\s+\.subnav-tabs-group[\s\S]*?backdrop-filter:\s*blur\(20px\)/,
   );
+
+  // Desktop Pet extension panel follows the same solid-canvas zero-backdrop-filter rule
+  const petCssPath = path.resolve(path.dirname(STYLES_CSS_PATH), '..', 'extensions', 'desktop_pet', 'frontend', 'desktop_pet.css');
+  if (fs.existsSync(petCssPath)) {
+    const petCss = fs.readFileSync(petCssPath, 'utf8');
+    const petBaseMatch = /html\.ui-minimal\s+\.monitor-pet-panel\s+\.theme-section\s*\{([^}]*)\}/.exec(petCss);
+    assert.ok(petBaseMatch, 'Missing desktop_pet minimal UI base rule');
+    assert.doesNotMatch(petBaseMatch[1], /backdrop-filter\s*:/);
+    assert.match(
+      petCss,
+      /html\.ui-minimal\s+body\.has-wallpaper\s+\.monitor-pet-panel\s+\.theme-section[\s\S]*?backdrop-filter:\s*blur\(/,
+    );
+  }
 });

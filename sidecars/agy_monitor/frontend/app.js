@@ -192,7 +192,7 @@ export function mountMonitorApp() {
 
   const updateState = {
     phase: "idle", // idle | checking | latest | available | updating | updated | error
-    currentVersion: "1.4.3",
+    currentVersion: "1.4.4",
     remoteVersion: "",
     remoteSha: "",
     remoteMessage: "",

@@ -1086,12 +1086,11 @@ html.ui-minimal .monitor-pet-panel .theme-section {
   border: 1px solid var(--m-edge, var(--border-hairline));
   background: var(--m-glass, var(--bg-surface));
   box-shadow: var(--m-shadow-card, none);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
 }
 
 html.ui-minimal body.has-wallpaper .monitor-pet-panel .theme-section,
 html.ui-minimal body.host-css-shared .monitor-pet-panel .theme-section {
+  isolation: isolate;
   backdrop-filter: blur(20px) saturate(128%);
   -webkit-backdrop-filter: blur(20px) saturate(128%);
 }
