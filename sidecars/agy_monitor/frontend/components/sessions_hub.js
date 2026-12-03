@@ -540,7 +540,8 @@ export function createSessionsHub({
     if (!row || !session) return;
     const wasCurrent = row.classList.contains("is-active-conv");
     const isCurrent = Boolean(activeConvId && session.id === activeConvId);
-    const isRunning = session.status === "running" || mode === "active";
+    const isWaiting = session.status === "waiting" && mode !== "active";
+    const isRunning = !isWaiting && (session.status === "running" || mode === "active");
     const isUnread = mode === "unread";
 
     row.classList.toggle("is-active-conv", isCurrent);
@@ -554,7 +555,15 @@ export function createSessionsHub({
 
     if (refs.dot) {
       const dotClass = `session-status-dot ${
-        isRunning ? "is-running" : isCurrent ? "is-current" : isUnread ? "is-unread" : "is-idle"
+        isRunning
+          ? "is-running"
+          : isWaiting
+            ? "is-waiting"
+            : isCurrent
+              ? "is-current"
+              : isUnread
+                ? "is-unread"
+                : "is-idle"
       }`;
       if (refs.dot.className !== dotClass) refs.dot.className = dotClass;
     }
@@ -567,11 +576,13 @@ export function createSessionsHub({
     }
 
     if (refs.metaSpan) {
-      const stateKey = isRunning ? "running" : "idle";
+      const stateKey = isRunning ? "running" : isWaiting ? "waiting" : "idle";
       const metaClass = `session-meta-tag is-${stateKey}`;
       const metaText = isRunning
         ? tr("sessions.runningTag", "运行中")
-        : tr("sessions.idleTag", "未运行");
+        : isWaiting
+          ? tr("sessions.waitingTag", "等待/收尾")
+          : tr("sessions.idleTag", "未运行");
       if (refs.metaSpan.className !== metaClass) refs.metaSpan.className = metaClass;
       if (refs.metaSpan.textContent !== metaText) refs.metaSpan.textContent = metaText;
       if (refs.metaSpan.title !== metaText) refs.metaSpan.title = metaText;
@@ -717,6 +728,12 @@ export function createSessionsHub({
     if (refs.nameSpan.textContent !== title) refs.nameSpan.textContent = title;
     if (refs.nameSpan.title !== fullTitle) refs.nameSpan.title = fullTitle;
 
+    if (refs.readBtn) {
+      const readTitle = tr("sessions.markReadBtn", "标为已读");
+      refs.readBtn.title = readTitle;
+      refs.readBtn.setAttribute("aria-label", readTitle);
+    }
+
     const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
     refs.copyBtn.dataset.copySessionId = session.id;
     refs.copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
@@ -764,12 +781,11 @@ export function createSessionsHub({
     const actions = document.createElement("div");
     actions.className = "session-row-actions";
 
+    let readBtn = null;
     if (isUnread) {
-      const readBtn = document.createElement("button");
+      readBtn = document.createElement("button");
       readBtn.type = "button";
       readBtn.className = "session-action-btn";
-      readBtn.title = tr("sessions.markReadBtn", "标为已读");
-      readBtn.setAttribute("aria-label", tr("sessions.markReadBtn", "标为已读"));
       readBtn.appendChild(createCheckIcon());
       readBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -805,7 +821,7 @@ export function createSessionsHub({
     row.appendChild(metaGroup);
     row.appendChild(actions);
 
-    row._refs = { dot, folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, copyBtn, starBtn, starSvg };
+    row._refs = { dot, folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, readBtn, copyBtn, starBtn, starSvg };
     updateStandardRow(row, session, mode);
     return row;
   }
@@ -830,13 +846,30 @@ export function createSessionsHub({
     if (refs.nameSpan.textContent !== title) refs.nameSpan.textContent = title;
     if (refs.nameSpan.title !== fullTitle) refs.nameSpan.title = fullTitle;
 
+    if (refs.handle) {
+      refs.handle.title = tr("sessions.dragHint", "可上移 / 下移调整顺序");
+    }
+
     const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
     refs.copyBtn.dataset.copySessionId = session.id;
     refs.copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
     refs.copyBtn.setAttribute("aria-label", copyTitle);
 
+    const upTitle = tr("sessions.moveUp", "上移");
+    refs.upBtn.title = upTitle;
+    refs.upBtn.setAttribute("aria-label", upTitle);
     refs.upBtn.disabled = index === 0;
+
+    const downTitle = tr("sessions.moveDown", "下移");
+    refs.downBtn.title = downTitle;
+    refs.downBtn.setAttribute("aria-label", downTitle);
     refs.downBtn.disabled = index === total - 1;
+
+    if (refs.removeBtn) {
+      const removeTitle = tr("sessions.favRemoveBtn", "移出常用");
+      refs.removeBtn.title = removeTitle;
+      refs.removeBtn.setAttribute("aria-label", removeTitle);
+    }
   }
 
   function createFavoriteRow(session, index, total) {
@@ -974,7 +1007,7 @@ export function createSessionsHub({
     row.appendChild(metaGroup);
     row.appendChild(actions);
 
-    row._refs = { folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, copyBtn, upBtn, downBtn };
+    row._refs = { handle, folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, copyBtn, upBtn, downBtn, removeBtn };
     updateFavoriteRow(row, session, index, total);
     return row;
   }

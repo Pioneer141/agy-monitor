@@ -2252,6 +2252,7 @@ html[lang="en"] .prompt-selector-row {
 
 .session-meta-tag.is-waiting {
   color: var(--accent-amber);
+  background: var(--accent-amber-bg);
 }
 
 .session-row-actions {
@@ -13537,6 +13538,11 @@ html.ui-minimal #panelGeneral .session-meta-tag.is-running {
   background: color-mix(in srgb, var(--apple-green) 14%, transparent);
 }
 
+html.ui-minimal #panelGeneral .session-meta-tag.is-waiting {
+  color: var(--apple-amber);
+  background: color-mix(in srgb, var(--apple-amber) 14%, transparent);
+}
+
 html.ui-minimal #panelGeneral .session-meta-tag.is-current {
   color: var(--m-pill-active-ink);
   background: var(--m-pill-active-bg);
@@ -13556,7 +13562,7 @@ html.ui-minimal #panelGeneral .session-row-actions {
   gap: 2px;
   padding: 2px 4px;
   border-radius: 7px;
-  background: var(--m-elevated);
+  background: var(--m-sheet);
   border: 1px solid var(--m-edge);
   opacity: 0;
   pointer-events: none;

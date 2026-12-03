@@ -2231,20 +2231,26 @@ test('sessions_hub reuses keyed .session-row DOM nodes on update and conversatio
       { id: 'conv-a', title: 'Session A', workspace: '/ws/one', status: 'running', modifiedMs: nowTs - 120_000 },
       { id: 'conv-b', title: 'Session B', workspace: '/ws/two', status: 'running', modifiedMs: nowTs - 30_000 },
     ],
-    unread: [],
+    unread: [
+      { id: 'conv-unread', title: 'Unread Session', workspace: '/ws/unread', status: 'idle', modifiedMs: nowTs - 90_000 },
+    ],
     recent: [
       { id: 'conv-old', title: 'Old Session', workspace: '/ws/old', status: 'idle', modifiedMs: nowTs - 600_000 },
       { id: 'conv-a', title: 'Session A', workspace: '/ws/one', status: 'running', modifiedMs: nowTs - 120_000 },
       { id: 'conv-b', title: 'Session B', workspace: '/ws/two', status: 'running', modifiedMs: nowTs - 30_000 },
-      { id: 'conv-c', title: 'Idle Session', workspace: '/ws/three', status: 'waiting', modifiedMs: nowTs - 180_000 },
+      { id: 'conv-c', title: 'Waiting Session', workspace: '/ws/three', status: 'waiting', modifiedMs: nowTs - 180_000 },
     ],
-    favorites: [],
+    favorites: [
+      { id: 'conv-old', title: 'Old Session', workspace: '/ws/old', status: 'idle', modifiedMs: nowTs - 600_000 },
+    ],
     allSelectable: [],
   };
 
   hub.update(payload, 'conv-a');
   const activeList = document.getElementById('activeSessionsList');
+  const unreadList = document.getElementById('unreadSessionsList');
   const recentList = document.getElementById('recentSessionsList');
+  const favoriteList = document.getElementById('favoriteSessionsList');
 
   // Sorted strictly by exact modifiedMs descending (conv-b newest before conv-a)
   assert.equal(activeList.children[0].dataset.sessionId, 'conv-b');
@@ -2264,7 +2270,10 @@ test('sessions_hub reuses keyed .session-row DOM nodes on update and conversatio
   assert.equal(rowA.querySelector('.session-meta-tag.is-current').textContent, '当前');
   assert.equal(rowB.querySelector('.session-meta-tag').textContent, '运行中');
   assert.equal(rowB.querySelector('.session-meta-tag.is-current').hidden, true);
-  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '等待/收尾');
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').classList.contains('is-waiting'), true);
+  assert.equal(recentList.children[2].querySelector('.session-status-dot').classList.contains('is-waiting'), true);
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag').textContent, '未运行');
 
   // Subsequent poll with updated title/status reuses exact DOM nodes in-place
   hub.update(
@@ -2298,15 +2307,39 @@ test('sessions_hub reuses keyed .session-row DOM nodes on update and conversatio
   assert.equal(recentList.children[0].querySelector('.session-meta-tag.is-current').hidden, false);
   assert.equal(recentList.children[1].querySelector('.session-meta-tag').textContent, '运行中');
 
-  // Clicking an idle row displays BOTH 未运行 and 当前 while previous running row keeps 运行中 without 当前
+  // Clicking a waiting row displays BOTH 等待/收尾 and 当前 while previous running row keeps 运行中 without 当前
   recentList.children[2].click();
-  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '等待/收尾');
   assert.equal(recentList.children[2].querySelector('.session-meta-tag.is-current').hidden, false);
   assert.equal(recentList.children[2].querySelector('.session-meta-tag.is-current').textContent, '当前');
   assert.equal(rowB.querySelector('.session-meta-tag').textContent, '运行中');
   assert.equal(rowB.querySelector('.session-meta-tag.is-current').hidden, true);
   assert.equal(recentList.children[3].querySelector('.session-meta-tag').textContent, '未运行');
   assert.equal(recentList.children[3].querySelector('.session-meta-tag.is-current').hidden, true);
+
+  // Clicking an idle row displays BOTH 未运行 and 当前
+  recentList.children[3].click();
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag.is-current').textContent, '当前');
+
+  // Hot-switching translator refreshes badges and reused row action tooltips (unread + favorites)
+  const enDict = {
+    'sessions.waitingTag': 'Waiting',
+    'sessions.markReadBtn': 'Mark Read',
+    'sessions.moveUp': 'Move Up',
+    'sessions.moveDown': 'Move Down',
+    'sessions.favRemoveBtn': 'Unpin',
+    'sessions.dragHint': 'Drag or reorder',
+  };
+  hub.setTranslator((key) => enDict[key] || key);
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, 'Waiting');
+  assert.equal(unreadList.children[0].querySelector('.session-row-actions button').title, 'Mark Read');
+  const favButtons = favoriteList.children[0].querySelectorAll('.session-row-actions button');
+  assert.equal(favButtons[1].title, 'Move Up');
+  assert.equal(favButtons[2].title, 'Move Down');
+  assert.equal(favButtons[3].title, 'Unpin');
+  hub.setTranslator(null);
 
   // If activeConvId points to an older session outside recent top-12 (in allSelectable), it still appears with 未运行 + 当前
   hub.update(
@@ -2324,9 +2357,11 @@ test('sessions_hub reuses keyed .session-row DOM nodes on update and conversatio
   assert.equal(archRow.querySelector('.session-meta-tag.is-current').hidden, false);
   assert.equal(archRow.querySelector('.session-meta-tag.is-current').textContent, '当前');
 
-  // CSS rules for soft enter/exit & conversation reveal exist
+  // CSS rules for soft enter/exit, waiting badge, opaque hover action bar & conversation reveal exist
   assert.match(css, /\.session-row\.is-row-entering/);
   assert.match(css, /\.session-row\.is-row-exiting/);
   assert.match(css, /#panelGeneral\.is-conv-switching/);
   assert.match(css, /#panelGeneral\.is-conv-revealed/);
+  assert.match(css, /html\.ui-minimal\s+#panelGeneral\s+\.session-meta-tag\.is-waiting/);
+  assert.match(css, /html\.ui-minimal\s+#panelGeneral\s+\.session-row-actions[\s\S]*?background:\s*var\(--m-sheet\)/);
 });
