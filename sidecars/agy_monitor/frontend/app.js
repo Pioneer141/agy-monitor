@@ -206,6 +206,7 @@ export function mountMonitorApp() {
     followLatest: true,
     lockedConvId: "",
     autoLockedForSwitch: false,
+    autoLockedAtMs: 0,
     displayConvId: "",
     scope: "current",
     range: "today",
@@ -277,6 +278,60 @@ export function mountMonitorApp() {
     } else {
       activeConvNameEl.textContent = translator("status.noActiveConv");
       if (activeConvChip) activeConvChip.title = "";
+    }
+  }
+
+  const panelGeneralEl = typeof document !== "undefined" ? document.getElementById("panelGeneral") : null;
+  let softSwitchTimer = null;
+  let softRevealTimer = null;
+  let lastRenderedConvId = "";
+
+  function isSoftMotionEnabled() {
+    return Boolean(
+      panelGeneralEl &&
+        !state.liteMode &&
+        typeof requestAnimationFrame === "function" &&
+        !document.body?.classList?.contains("lite-mode")
+    );
+  }
+
+  function triggerSoftConversationSwitch() {
+    if (!isSoftMotionEnabled()) return;
+    clearTimeout(softSwitchTimer);
+    panelGeneralEl.classList.remove("is-conv-revealed");
+    panelGeneralEl.classList.add("is-conv-switching");
+    softSwitchTimer = setTimeout(() => {
+      softSwitchTimer = null;
+      panelGeneralEl.classList.remove("is-conv-switching");
+    }, 420);
+  }
+
+  function playSoftConversationReveal() {
+    if (!isSoftMotionEnabled()) return;
+    clearTimeout(softSwitchTimer);
+    softSwitchTimer = null;
+    clearTimeout(softRevealTimer);
+    panelGeneralEl.classList.remove("is-conv-switching", "is-conv-revealed");
+    if (typeof panelGeneralEl.offsetHeight === "number") {
+      void panelGeneralEl.offsetHeight;
+    }
+    panelGeneralEl.classList.add("is-conv-revealed");
+    softRevealTimer = setTimeout(() => {
+      softRevealTimer = null;
+      if (!destroyed) panelGeneralEl.classList.remove("is-conv-revealed");
+    }, 280);
+  }
+
+  function clearSoftConversationSwitch() {
+    if (!panelGeneralEl || !panelGeneralEl.classList.contains("is-conv-switching")) return;
+    clearTimeout(softSwitchTimer);
+    softSwitchTimer = null;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (!destroyed) panelGeneralEl.classList.remove("is-conv-switching");
+      });
+    } else {
+      panelGeneralEl.classList.remove("is-conv-switching");
     }
   }
 
@@ -721,7 +776,12 @@ export function mountMonitorApp() {
         state.snapshot = data;
         state.etag = String(data.etag || "");
         // Keep Follow Latest unpinned across polls unless user explicitly locked a conversation
+        const didConvChange = Boolean(lastRenderedConvId && nextConvId && nextConvId !== lastRenderedConvId);
+        lastRenderedConvId = nextConvId || lastRenderedConvId;
         state.displayConvId = nextConvId;
+        if (didConvChange) {
+          playSoftConversationReveal();
+        }
         updateFollowModeUi();
         updateActiveConvBadge(state.displayConvId);
       }
@@ -742,6 +802,8 @@ export function mountMonitorApp() {
       if (pendingForcedRefresh && !destroyed) {
         pendingForcedRefresh = false;
         refreshSnapshot({ force: true });
+      } else {
+        clearSoftConversationSwitch();
       }
     }
   }
@@ -791,10 +853,15 @@ export function mountMonitorApp() {
   const handleConversationSelected = (session) => {
     const nextId = typeof session === "string" ? session : session?.id;
     if (!nextId) return;
+    const prevId = state.displayConvId || state.lockedConvId || state.snapshot?.activeConvId || "";
     state.followLatest = false;
     state.lockedConvId = String(nextId);
     state.autoLockedForSwitch = true;
+    state.autoLockedAtMs = Date.now();
     state.displayConvId = state.lockedConvId;
+    if (prevId !== state.lockedConvId) {
+      triggerSoftConversationSwitch();
+    }
     updateFollowModeUi();
     updateActiveConvBadge(state.lockedConvId, session?.title);
     refreshSnapshot({ force: true });
@@ -932,6 +999,7 @@ export function mountMonitorApp() {
       } else {
         state.followLatest = true;
         state.lockedConvId = "";
+        triggerSoftConversationSwitch();
       }
       updateFollowModeUi();
       refreshSnapshot({ force: true });
@@ -1261,9 +1329,13 @@ export function mountMonitorApp() {
     }
   }
 
-  function releaseAutoSwitchLock() {
+  function releaseAutoSwitchLock({ fromBlur = false } = {}) {
     if (!state.autoLockedForSwitch) return;
+    if (fromBlur && state.autoLockedAtMs > 0 && Date.now() - state.autoLockedAtMs < 1500) {
+      return;
+    }
     state.autoLockedForSwitch = false;
+    state.autoLockedAtMs = 0;
     state.followLatest = true;
     state.lockedConvId = "";
     state.etag = "";
@@ -1403,7 +1475,7 @@ export function mountMonitorApp() {
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     const onWindowBlur = () => {
-      releaseAutoSwitchLock();
+      releaseAutoSwitchLock({ fromBlur: true });
     };
     const onWindowFocus = () => {
       releaseAutoSwitchLock();
@@ -1513,6 +1585,10 @@ export function mountMonitorApp() {
       clearTimeout(toastTimer);
       clearTimeout(updateCheckTimer);
       clearTimeout(viewportReportTimer);
+      clearTimeout(softSwitchTimer);
+      softSwitchTimer = null;
+      clearTimeout(softRevealTimer);
+      softRevealTimer = null;
       clearInterval(viewportHeartbeatTimer);
       viewportHeartbeatTimer = null;
       cleanups.forEach((fn) => fn());

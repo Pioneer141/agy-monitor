@@ -206,6 +206,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
   let activeScope = "current";
   let activeRange = "today";
   let lastSnapshot = null;
+  let lastModelsSig = "";
   let hasUserToggled = false;
   let destroyed = false;
   const expandedNames = new Set();
@@ -286,6 +287,29 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       }
     }
 
+    if (!hasUserToggled && expandedNames.size === 0 && models[0]?.model) {
+      expandedNames.add(String(models[0].model));
+    }
+
+    const modelsSig = [
+      totalTokens,
+      ...models.map((m) => [
+        m.model || m.name || "",
+        m.totalTokens || 0,
+        m.estimatedCostUsd ?? "",
+        m.isUnpriced ? 1 : 0,
+        m.cacheRead || 0,
+        m.uncachedInput || 0,
+        m.output || 0,
+        m.cacheHitPct ?? "",
+        m.sharePct ?? "",
+      ].join(":")),
+    ].join("|");
+    if (modelsSig === lastModelsSig && container.children?.length > 0) {
+      return;
+    }
+    lastModelsSig = modelsSig;
+
     container.innerHTML = "";
 
     if (models.length === 0) {
@@ -294,10 +318,6 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       emptyEl.textContent = tr("usage.empty", "当前筛选范围暂无模型用量");
       container.appendChild(emptyEl);
       return;
-    }
-
-    if (!hasUserToggled && expandedNames.size === 0 && models[0]?.model) {
-      expandedNames.add(String(models[0].model));
     }
 
     models.forEach((m, modelIdx) => {
@@ -1263,6 +1283,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     },
     setTranslator(nextT) {
       translator = nextT;
+      lastModelsSig = "";
       render();
       if (reqState.open && reqState.lastData) {
         syncReqModalFilterDom();

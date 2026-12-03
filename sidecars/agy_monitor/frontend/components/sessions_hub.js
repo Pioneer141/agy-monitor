@@ -236,6 +236,7 @@ export function createSessionsHub({
 
   let translator = t;
   let activeConvId = "";
+  let lastScrolledConvId = "";
   let hubData = {
     active: [],
     unread: [],
@@ -247,9 +248,63 @@ export function createSessionsHub({
   let dragSourceId = null;
   let isDragging = false;
   let feedbackTimer = null;
+  let hasRenderedOnce = false;
   const locallyReadModifiedMs = new Map();
   const knownTitleMap = new Map();
+  const rowTransitionTimers = new Set();
   const cleanups = [];
+
+  function isSoftAnimationEnabled() {
+    return (
+      typeof document !== "undefined" &&
+      typeof requestAnimationFrame === "function" &&
+      !document.body?.classList?.contains("lite-mode")
+    );
+  }
+
+  function trackRowTimer(fn, delayMs) {
+    const id = setTimeout(() => {
+      rowTransitionTimers.delete(id);
+      if (!destroyed) fn();
+    }, delayMs);
+    rowTransitionTimers.add(id);
+    return id;
+  }
+
+  function markRowEntering(row) {
+    row.classList.add("is-row-entering");
+    trackRowTimer(() => {
+      row.classList.remove("is-row-entering");
+    }, 240);
+  }
+
+  function pulseRowActivated(row) {
+    if (!row || !isSoftAnimationEnabled()) return;
+    row.classList.remove("is-just-activated");
+    if (typeof row.offsetHeight === "number") {
+      void row.offsetHeight;
+    }
+    row.classList.add("is-just-activated");
+    trackRowTimer(() => {
+      row.classList.remove("is-just-activated");
+    }, 320);
+  }
+
+  function scheduleRowExit(row) {
+    if (!row || row.dataset.exiting === "1") return;
+    row.dataset.exiting = "1";
+    row.classList.remove("is-row-entering", "is-just-activated");
+    const measuredH = Number(row.offsetHeight) || 34;
+    row.style.maxHeight = `${measuredH}px`;
+    if (typeof row.offsetHeight === "number") {
+      void row.offsetHeight;
+    }
+    row.classList.add("is-row-exiting");
+    row.style.maxHeight = "0px";
+    trackRowTimer(() => {
+      row.remove();
+    }, 210);
+  }
 
   const tr = (key, fallback, vars) => translate(translator, key, fallback, vars);
 
@@ -446,10 +501,158 @@ export function createSessionsHub({
     }
   }
 
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function formatSessionClock(modifiedMs, agoText) {
+    const ts = Number(modifiedMs);
+    if (Number.isFinite(ts) && ts > 0) {
+      const d = new Date(ts);
+      const now = new Date();
+      const sameDay =
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate();
+      const clock = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      const dateStr = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const full = `${d.getFullYear()}-${dateStr} ${clock}:${pad2(d.getSeconds())}`;
+      return {
+        short: sameDay ? clock : dateStr,
+        full,
+      };
+    }
+    const fallback = String(agoText || "").trim();
+    return {
+      short: fallback,
+      full: fallback,
+    };
+  }
+
+  function sortByModifiedDesc(items) {
+    if (!Array.isArray(items) || items.length <= 1) {
+      return Array.isArray(items) ? items : [];
+    }
+    return items.slice().sort((a, b) => (Number(b?.modifiedMs) || 0) - (Number(a?.modifiedMs) || 0));
+  }
+
+  function syncRowTimeAndStatus(row, session, mode, { animateActivation = false } = {}) {
+    if (!row || !session) return;
+    const wasCurrent = row.classList.contains("is-active-conv");
+    const isCurrent = Boolean(activeConvId && session.id === activeConvId);
+    const isRunning = session.status === "running" || mode === "active";
+    const isUnread = mode === "unread";
+
+    row.classList.toggle("is-active-conv", isCurrent);
+    row.dataset.sessionId = session.id;
+    if (animateActivation && isCurrent && !wasCurrent) {
+      pulseRowActivated(row);
+    }
+
+    const refs = row._refs;
+    if (!refs) return;
+
+    if (refs.dot) {
+      const dotClass = `session-status-dot ${
+        isRunning ? "is-running" : isCurrent ? "is-current" : isUnread ? "is-unread" : "is-idle"
+      }`;
+      if (refs.dot.className !== dotClass) refs.dot.className = dotClass;
+    }
+
+    if (refs.timeSpan) {
+      const clock = formatSessionClock(session.modifiedMs, session.agoText);
+      refs.timeSpan.hidden = !clock.short;
+      if (refs.timeSpan.textContent !== clock.short) refs.timeSpan.textContent = clock.short;
+      if (refs.timeSpan.title !== clock.full) refs.timeSpan.title = clock.full;
+    }
+
+    if (refs.metaSpan) {
+      const stateKey = isRunning ? "running" : "idle";
+      const metaClass = `session-meta-tag is-${stateKey}`;
+      const metaText = isRunning
+        ? tr("sessions.runningTag", "运行中")
+        : tr("sessions.idleTag", "未运行");
+      if (refs.metaSpan.className !== metaClass) refs.metaSpan.className = metaClass;
+      if (refs.metaSpan.textContent !== metaText) refs.metaSpan.textContent = metaText;
+      if (refs.metaSpan.title !== metaText) refs.metaSpan.title = metaText;
+    }
+
+    if (refs.currentSpan) {
+      const prevHidden = refs.currentSpan.hidden;
+      refs.currentSpan.hidden = !isCurrent;
+      const curText = tr("sessions.currentTag", "当前");
+      if (refs.currentSpan.textContent !== curText) refs.currentSpan.textContent = curText;
+      if (refs.currentSpan.title !== curText) refs.currentSpan.title = curText;
+      if (isCurrent && prevHidden && isSoftAnimationEnabled()) {
+        refs.currentSpan.classList.remove("is-badge-enter");
+        if (typeof refs.currentSpan.offsetWidth === "number") {
+          void refs.currentSpan.offsetWidth;
+        }
+        refs.currentSpan.classList.add("is-badge-enter");
+        trackRowTimer(() => {
+          refs.currentSpan.classList.remove("is-badge-enter");
+        }, 240);
+      }
+    }
+  }
+
+  function scrollCurrentSessionIntoViewIfChanged() {
+    if (!activeConvId || activeConvId === lastScrolledConvId) return;
+    lastScrolledConvId = activeConvId;
+    const lists = [activeListEl, unreadListEl, recentListEl, favoriteListEl];
+    const runScroll = () => {
+      if (destroyed) return;
+      for (const listEl of lists) {
+        if (!listEl) continue;
+        for (const child of Array.from(listEl.children || [])) {
+          if (
+            child?.classList?.contains("session-row") &&
+            child.classList.contains("is-active-conv") &&
+            child.dataset?.exiting !== "1" &&
+            typeof child.scrollIntoView === "function"
+          ) {
+            try {
+              child.scrollIntoView({
+                block: "nearest",
+                behavior: isSoftAnimationEnabled() ? "smooth" : "auto",
+              });
+            } catch {
+              // Ignore in minimal/stub DOMs
+            }
+            return;
+          }
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(runScroll);
+    } else {
+      runScroll();
+    }
+  }
+
+  function syncActiveRowHighlights({ animateActivation = true } = {}) {
+    const lists = [activeListEl, unreadListEl, recentListEl, favoriteListEl];
+    lists.forEach((listEl) => {
+      if (!listEl) return;
+      for (const child of Array.from(listEl.children || [])) {
+        if (!child?.classList?.contains("session-row") || child.dataset?.exiting === "1") continue;
+        if (child._session) {
+          syncRowTimeAndStatus(child, child._session, child._mode, { animateActivation });
+        } else {
+          const sid = child.dataset?.sessionId || "";
+          child.classList.toggle("is-active-conv", Boolean(activeConvId && sid === activeConvId));
+        }
+      }
+    });
+    scrollCurrentSessionIntoViewIfChanged();
+  }
+
   function activateSession(session) {
     if (!session?.id) return;
     const title = String(session.title || tr("sessions.untitled", "未命名对话"));
     activeConvId = session.id;
+    syncActiveRowHighlights();
 
     // Persist exact clicked UUID to sidecar before host switches/remounts the sidecar pane
     void requestJson(apiFetch, "/api/sessions/focus", {
@@ -474,58 +677,89 @@ export function createSessionsHub({
     onSelectConversation?.(session);
   }
 
-  function bindRowActivation(row, session) {
+  function bindRowActivation(row) {
     row.tabIndex = 0;
     row.setAttribute("role", "button");
     row.addEventListener("click", (e) => {
       if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) {
         return;
       }
-      activateSession(session);
+      if (row._session) activateSession(row._session);
     });
     row.addEventListener("keydown", (e) => {
       if (e.target !== row) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        activateSession(session);
+        if (row._session) activateSession(row._session);
       }
     });
   }
 
-  function createStandardRow(session, mode) {
+  function updateStandardRow(row, session, mode) {
+    row._session = session;
+    row._mode = mode;
     const title = String(session.title || tr("sessions.untitled", "未命名对话"));
-    const isCurrent = Boolean(activeConvId && session.id === activeConvId);
-    const isWaiting = session.status === "waiting";
-    const isRunning = !isWaiting && (session.status === "running" || mode === "active");
+    const isFav = favoriteIds.includes(session.id);
+
+    syncRowTimeAndStatus(row, session, mode);
+
+    const refs = row._refs;
+    if (!refs) return;
+
+    const wsLabel = extractWorkspaceName(
+      session.workspace,
+      tr("sessions.unknownWorkspace", "全局或未绑定工作区")
+    );
+    if (refs.folderBadge.title !== wsLabel) refs.folderBadge.title = wsLabel;
+    if (refs.folderText.textContent !== wsLabel) refs.folderText.textContent = wsLabel;
+
+    const fullTitle = `${extractWorkspaceName(session.workspace, "")} / ${title}`.replace(/^ \/ /, "");
+    if (refs.nameSpan.textContent !== title) refs.nameSpan.textContent = title;
+    if (refs.nameSpan.title !== fullTitle) refs.nameSpan.title = fullTitle;
+
+    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
+    refs.copyBtn.dataset.copySessionId = session.id;
+    refs.copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
+    refs.copyBtn.setAttribute("aria-label", copyTitle);
+
+    const starTitle = isFav
+      ? tr("sessions.favRemoveBtn", "移出常用")
+      : tr("sessions.favAddBtn", "收藏");
+    refs.starBtn.classList.toggle("is-favorited", isFav);
+    refs.starBtn.title = starTitle;
+    refs.starBtn.setAttribute("aria-label", starTitle);
+    if (refs.starSvg) {
+      refs.starSvg.setAttribute("fill", isFav ? "currentColor" : "none");
+    }
+  }
+
+  function createStandardRow(session, mode) {
     const isUnread = mode === "unread";
     const isFav = favoriteIds.includes(session.id);
 
     const row = document.createElement("div");
-    row.className = `session-row${isCurrent ? " is-active-conv" : ""}`;
-    row.dataset.sessionId = session.id;
-    bindRowActivation(row, session);
+    row.className = "session-row";
+    row._session = session;
+    row._mode = mode;
+    bindRowActivation(row);
 
     const dot = document.createElement("span");
-    dot.className = `session-status-dot ${
-      isRunning ? "is-running" : isWaiting ? "is-waiting" : isUnread ? "is-unread" : "is-idle"
-    }`;
-
     const folderBadge = createFolderBadge(session.workspace);
-
+    const folderText = folderBadge.querySelector(".session-folder-text") || folderBadge;
     const nameSpan = document.createElement("span");
     nameSpan.className = "session-name";
-    nameSpan.textContent = title;
-    nameSpan.title = `${extractWorkspaceName(session.workspace, "")} / ${title}`.replace(/^ \/ /, "");
 
+    const metaGroup = document.createElement("div");
+    metaGroup.className = "session-meta-group";
+    const timeSpan = document.createElement("span");
+    timeSpan.className = "session-time-tag";
     const metaSpan = document.createElement("span");
-    metaSpan.className = `session-meta-tag${
-      isRunning ? " is-running" : isWaiting ? " is-waiting" : ""
-    }`;
-    metaSpan.textContent = isRunning
-      ? tr("sessions.runningTag", "运行中")
-      : isWaiting
-        ? tr("sessions.waitingTag", "等待/收尾")
-        : String(session.agoText || "");
+    const currentSpan = document.createElement("span");
+    currentSpan.className = "session-meta-tag is-current";
+    currentSpan.hidden = true;
+    metaGroup.appendChild(timeSpan);
+    metaGroup.appendChild(metaSpan);
+    metaGroup.appendChild(currentSpan);
 
     const actions = document.createElement("div");
     actions.className = "session-row-actions";
@@ -539,7 +773,7 @@ export function createSessionsHub({
       readBtn.appendChild(createCheckIcon());
       readBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        markSessionRead(session, true);
+        if (row._session) markSessionRead(row._session, true);
       });
       actions.appendChild(readBtn);
     }
@@ -547,49 +781,71 @@ export function createSessionsHub({
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "session-action-btn";
-    copyBtn.dataset.copySessionId = session.id;
-    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
-    copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
-    copyBtn.setAttribute("aria-label", copyTitle);
     copyBtn.appendChild(createCopyIdIcon());
     copyBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      void copySessionId(session);
+      if (row._session) void copySessionId(row._session);
     });
     actions.appendChild(copyBtn);
 
     const starBtn = document.createElement("button");
     starBtn.type = "button";
-    starBtn.className = `session-action-btn${isFav ? " is-favorited" : ""}`;
-    const starTitle = isFav
-      ? tr("sessions.favRemoveBtn", "移出常用")
-      : tr("sessions.favAddBtn", "收藏");
-    starBtn.title = starTitle;
-    starBtn.setAttribute("aria-label", starTitle);
-    starBtn.appendChild(createStarIcon(isFav));
+    starBtn.className = "session-action-btn";
+    const starSvg = createStarIcon(isFav);
+    starBtn.appendChild(starSvg);
     starBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      toggleFavorite(session.id);
+      if (row._session) toggleFavorite(row._session.id);
     });
     actions.appendChild(starBtn);
 
     row.appendChild(dot);
     row.appendChild(folderBadge);
     row.appendChild(nameSpan);
-    row.appendChild(metaSpan);
+    row.appendChild(metaGroup);
     row.appendChild(actions);
+
+    row._refs = { dot, folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, copyBtn, starBtn, starSvg };
+    updateStandardRow(row, session, mode);
     return row;
   }
 
-  function createFavoriteRow(session, index, total) {
+  function updateFavoriteRow(row, session, index, total) {
+    row._session = session;
+    row._mode = "favorite";
     const title = String(session.title || tr("sessions.untitled", "未命名对话"));
-    const isCurrent = Boolean(activeConvId && session.id === activeConvId);
+    syncRowTimeAndStatus(row, session, "favorite");
 
+    const refs = row._refs;
+    if (!refs) return;
+
+    const wsLabel = extractWorkspaceName(
+      session.workspace,
+      tr("sessions.unknownWorkspace", "全局或未绑定工作区")
+    );
+    if (refs.folderBadge.title !== wsLabel) refs.folderBadge.title = wsLabel;
+    if (refs.folderText.textContent !== wsLabel) refs.folderText.textContent = wsLabel;
+
+    const fullTitle = `${extractWorkspaceName(session.workspace, "")} / ${title}`.replace(/^ \/ /, "");
+    if (refs.nameSpan.textContent !== title) refs.nameSpan.textContent = title;
+    if (refs.nameSpan.title !== fullTitle) refs.nameSpan.title = fullTitle;
+
+    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
+    refs.copyBtn.dataset.copySessionId = session.id;
+    refs.copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
+    refs.copyBtn.setAttribute("aria-label", copyTitle);
+
+    refs.upBtn.disabled = index === 0;
+    refs.downBtn.disabled = index === total - 1;
+  }
+
+  function createFavoriteRow(session, index, total) {
     const row = document.createElement("div");
-    row.className = `session-row${isCurrent ? " is-active-conv" : ""}`;
+    row.className = "session-row";
     row.draggable = true;
-    row.dataset.sessionId = session.id;
-    bindRowActivation(row, session);
+    row._session = session;
+    row._mode = "favorite";
+    bindRowActivation(row);
 
     const handle = document.createElement("span");
     handle.className = "session-drag-handle";
@@ -597,11 +853,22 @@ export function createSessionsHub({
     handle.appendChild(createDragHandleIcon());
 
     const folderBadge = createFolderBadge(session.workspace);
+    const folderText = folderBadge.querySelector(".session-folder-text") || folderBadge;
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "session-name";
-    nameSpan.textContent = title;
-    nameSpan.title = `${extractWorkspaceName(session.workspace, "")} / ${title}`.replace(/^ \/ /, "");
+
+    const metaGroup = document.createElement("div");
+    metaGroup.className = "session-meta-group";
+    const timeSpan = document.createElement("span");
+    timeSpan.className = "session-time-tag";
+    const metaSpan = document.createElement("span");
+    const currentSpan = document.createElement("span");
+    currentSpan.className = "session-meta-tag is-current";
+    currentSpan.hidden = true;
+    metaGroup.appendChild(timeSpan);
+    metaGroup.appendChild(metaSpan);
+    metaGroup.appendChild(currentSpan);
 
     const actions = document.createElement("div");
     actions.className = "session-row-actions";
@@ -611,11 +878,10 @@ export function createSessionsHub({
     upBtn.className = "session-action-btn";
     upBtn.title = tr("sessions.moveUp", "上移");
     upBtn.setAttribute("aria-label", tr("sessions.moveUp", "上移"));
-    upBtn.disabled = index === 0;
     upBtn.appendChild(createArrowIcon("up"));
     upBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      moveFavorite(session.id, -1);
+      if (row._session) moveFavorite(row._session.id, -1);
     });
 
     const downBtn = document.createElement("button");
@@ -623,11 +889,10 @@ export function createSessionsHub({
     downBtn.className = "session-action-btn";
     downBtn.title = tr("sessions.moveDown", "下移");
     downBtn.setAttribute("aria-label", tr("sessions.moveDown", "下移"));
-    downBtn.disabled = index === total - 1;
     downBtn.appendChild(createArrowIcon("down"));
     downBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      moveFavorite(session.id, 1);
+      if (row._session) moveFavorite(row._session.id, 1);
     });
 
     const removeBtn = document.createElement("button");
@@ -638,20 +903,16 @@ export function createSessionsHub({
     removeBtn.appendChild(createCloseIcon());
     removeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      toggleFavorite(session.id);
+      if (row._session) toggleFavorite(row._session.id);
     });
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "session-action-btn";
-    copyBtn.dataset.copySessionId = session.id;
-    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
-    copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
-    copyBtn.setAttribute("aria-label", copyTitle);
     copyBtn.appendChild(createCopyIdIcon());
     copyBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      void copySessionId(session);
+      if (row._session) void copySessionId(row._session);
     });
 
     actions.appendChild(copyBtn);
@@ -660,18 +921,21 @@ export function createSessionsHub({
     actions.appendChild(removeBtn);
 
     row.addEventListener("dragstart", (e) => {
-      dragSourceId = session.id;
+      const sid = row._session?.id;
+      if (!sid) return;
+      dragSourceId = sid;
       isDragging = true;
       row.classList.add("is-dragging");
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", session.id);
+        e.dataTransfer.setData("text/plain", sid);
       }
     });
 
     row.addEventListener("dragover", (e) => {
       e.preventDefault();
-      if (dragSourceId && dragSourceId !== session.id) {
+      const sid = row._session?.id;
+      if (dragSourceId && sid && dragSourceId !== sid) {
         row.classList.add("is-drag-over");
       }
     });
@@ -684,9 +948,10 @@ export function createSessionsHub({
       e.preventDefault();
       row.classList.remove("is-drag-over");
       isDragging = false;
-      if (!dragSourceId || dragSourceId === session.id) return;
+      const targetId = row._session?.id;
+      if (!dragSourceId || !targetId || dragSourceId === targetId) return;
       const fromIdx = favoriteIds.indexOf(dragSourceId);
-      const toIdx = favoriteIds.indexOf(session.id);
+      const toIdx = favoriteIds.indexOf(targetId);
       dragSourceId = null;
       if (fromIdx < 0 || toIdx < 0) return;
       const next = [...favoriteIds];
@@ -706,7 +971,11 @@ export function createSessionsHub({
     row.appendChild(handle);
     row.appendChild(folderBadge);
     row.appendChild(nameSpan);
+    row.appendChild(metaGroup);
     row.appendChild(actions);
+
+    row._refs = { folderBadge, folderText, nameSpan, timeSpan, metaSpan, currentSpan, copyBtn, upBtn, downBtn };
+    updateFavoriteRow(row, session, index, total);
     return row;
   }
 
@@ -782,23 +1051,173 @@ export function createSessionsHub({
     favoriteAddBtn.setAttribute("aria-expanded", String(open));
   }
 
+  function reconcileList(containerEl, items, { emptyText, createRow, updateRow }) {
+    if (!containerEl) return;
+
+    const animateChanges = hasRenderedOnce && isSoftAnimationEnabled();
+
+    if (!items || items.length === 0) {
+      const children = Array.from(containerEl.children || []);
+      const existingTip = children.find((el) => el?.classList?.contains("session-empty-tip"));
+      const liveRows = children.filter(
+        (el) => el?.classList?.contains("session-row") && el.dataset?.exiting !== "1"
+      );
+      if (animateChanges && liveRows.length > 0) {
+        liveRows.forEach((row) => scheduleRowExit(row));
+        if (!existingTip) {
+          renderEmptyTip(containerEl, emptyText);
+        } else if (existingTip.textContent !== emptyText) {
+          existingTip.textContent = emptyText;
+        }
+        return;
+      }
+      containerEl.innerHTML = "";
+      if (existingTip) {
+        if (existingTip.textContent !== emptyText) existingTip.textContent = emptyText;
+        containerEl.appendChild(existingTip);
+      } else {
+        renderEmptyTip(containerEl, emptyText);
+      }
+      return;
+    }
+
+    const existingRows = new Map();
+    const prevTopMap = new Map();
+
+    for (const child of Array.from(containerEl.children || [])) {
+      if (child?.classList?.contains("session-empty-tip")) {
+        child.remove();
+        continue;
+      }
+      if (!child?.classList?.contains("session-row") || child.dataset?.exiting === "1") continue;
+      const sid = child.dataset?.sessionId || child._session?.id;
+      if (sid && !existingRows.has(sid)) {
+        existingRows.set(sid, child);
+        if (animateChanges && typeof child.getBoundingClientRect === "function") {
+          const rect = child.getBoundingClientRect();
+          if (rect && rect.height > 0) prevTopMap.set(child, rect.top);
+        }
+      } else {
+        child.remove();
+      }
+    }
+
+    const desiredRows = [];
+    const claimed = new Set();
+    const seenIds = new Set();
+
+    items.forEach((item, idx) => {
+      const sid = item?.id ? String(item.id) : "";
+      if (sid && seenIds.has(sid)) return;
+      if (sid) seenIds.add(sid);
+
+      const reused = sid ? existingRows.get(sid) : null;
+      if (reused && !claimed.has(reused)) {
+        claimed.add(reused);
+        updateRow(reused, item, idx, items.length);
+        desiredRows.push(reused);
+      } else {
+        const created = createRow(item, idx, items.length);
+        if (animateChanges) markRowEntering(created);
+        desiredRows.push(created);
+      }
+    });
+
+    for (const row of existingRows.values()) {
+      if (!claimed.has(row)) {
+        if (animateChanges) scheduleRowExit(row);
+        else row.remove();
+      }
+    }
+
+    const liveRows = Array.from(containerEl.children || []).filter(
+      (el) => el?.classList?.contains("session-row") && el.dataset?.exiting !== "1"
+    );
+    const sameOrder =
+      liveRows.length === desiredRows.length &&
+      liveRows.every((el, idx) => el === desiredRows[idx]);
+
+    if (!sameOrder) {
+      if (typeof containerEl.insertBefore === "function") {
+        let cursor = 0;
+        desiredRows.forEach((row) => {
+          const children = Array.from(containerEl.children || []);
+          let refNode = null;
+          let matchedAtCursor = false;
+          let seenLive = 0;
+          for (let i = 0; i < children.length; i += 1) {
+            const ch = children[i];
+            if (ch?.dataset?.exiting === "1") continue;
+            if (seenLive === cursor) {
+              if (ch === row) matchedAtCursor = true;
+              else refNode = ch;
+              break;
+            }
+            seenLive += 1;
+          }
+          if (!matchedAtCursor) {
+            containerEl.insertBefore(row, refNode);
+          }
+          cursor += 1;
+        });
+      } else {
+        liveRows.forEach((el) => el.remove());
+        desiredRows.forEach((row) => containerEl.appendChild(row));
+      }
+    }
+
+    if (animateChanges && prevTopMap.size > 0) {
+      const flipTargets = [];
+      desiredRows.forEach((row) => {
+        const prevTop = prevTopMap.get(row);
+        if (prevTop === undefined || typeof row.getBoundingClientRect !== "function") return;
+        const nextRect = row.getBoundingClientRect();
+        if (!nextRect || nextRect.height <= 0) return;
+        const deltaY = prevTop - nextRect.top;
+        if (Math.abs(deltaY) >= 2 && Math.abs(deltaY) <= 260) {
+          flipTargets.push({ row, deltaY });
+        }
+      });
+      if (flipTargets.length > 0) {
+        flipTargets.forEach(({ row, deltaY }) => {
+          row.style.transition = "none";
+          row.style.transform = `translate3d(0, ${deltaY.toFixed(1)}px, 0)`;
+        });
+        if (typeof containerEl.offsetHeight === "number") {
+          void containerEl.offsetHeight;
+        }
+        requestAnimationFrame(() => {
+          flipTargets.forEach(({ row }) => {
+            row.style.transition = "";
+            row.style.transform = "";
+          });
+        });
+      }
+    }
+  }
+
   function renderAll() {
     if (!activeListEl || !unreadListEl || !recentListEl || !favoriteListEl) return;
     const lookup = buildSessionLookup();
 
-    const activeItems = Array.isArray(hubData.active) ? hubData.active : [];
-    const unreadItems = (Array.isArray(hubData.unread) ? hubData.unread : []).filter((s) => {
-      const seenMs = locallyReadModifiedMs.get(s.id);
-      return !(seenMs && Number(s.modifiedMs || 0) <= seenMs);
-    });
-    const recentItems = Array.isArray(hubData.recent) ? hubData.recent : [];
+    const activeItems = sortByModifiedDesc(Array.isArray(hubData.active) ? hubData.active : []);
+    const unreadItems = sortByModifiedDesc(
+      (Array.isArray(hubData.unread) ? hubData.unread : []).filter((s) => {
+        const seenMs = locallyReadModifiedMs.get(s.id);
+        return !(seenMs && Number(s.modifiedMs || 0) <= seenMs);
+      })
+    );
+    const rawRecent = Array.isArray(hubData.recent) ? [...hubData.recent] : [];
+    if (activeConvId && !rawRecent.some((s) => s && s.id === activeConvId)) {
+      const activeFallback = lookup.get(activeConvId);
+      if (activeFallback) {
+        rawRecent.push(activeFallback);
+      }
+    }
+    const recentItems = sortByModifiedDesc(rawRecent);
     const favoriteItems = favoriteIds
       .map((id) => lookup.get(id) || { id, title: id.slice(0, 8), workspace: "", modifiedMs: 0 })
       .filter(Boolean);
-
-    activeListEl.innerHTML = "";
-    unreadListEl.innerHTML = "";
-    recentListEl.innerHTML = "";
 
     if (activeCountEl) activeCountEl.textContent = String(activeItems.length);
     if (unreadCountEl) unreadCountEl.textContent = String(unreadItems.length);
@@ -820,38 +1239,34 @@ export function createSessionsHub({
     recentListEl.classList.toggle("is-empty", recentItems.length === 0);
     favoriteListEl.classList.toggle("is-empty", favoriteItems.length === 0);
 
-    if (activeItems.length === 0) {
-      renderEmptyTip(activeListEl, tr("sessions.emptyActive", "暂无运行中会话"));
-    } else {
-      activeItems.forEach((s) => activeListEl.appendChild(createStandardRow(s, "active")));
-    }
+    reconcileList(activeListEl, activeItems, {
+      emptyText: tr("sessions.emptyActive", "暂无运行中会话"),
+      createRow: (s) => createStandardRow(s, "active"),
+      updateRow: (row, s) => updateStandardRow(row, s, "active"),
+    });
 
-    if (unreadItems.length === 0) {
-      renderEmptyTip(unreadListEl, tr("sessions.emptyUnread", "暂无未读完成会话"));
-    } else {
-      unreadItems.forEach((s) => unreadListEl.appendChild(createStandardRow(s, "unread")));
-    }
+    reconcileList(unreadListEl, unreadItems, {
+      emptyText: tr("sessions.emptyUnread", "暂无未读完成会话"),
+      createRow: (s) => createStandardRow(s, "unread"),
+      updateRow: (row, s) => updateStandardRow(row, s, "unread"),
+    });
 
-    if (recentItems.length === 0) {
-      renderEmptyTip(recentListEl, tr("sessions.emptyRecent", "暂无最近对话记录"));
-    } else {
-      recentItems.forEach((s) => recentListEl.appendChild(createStandardRow(s, "recent")));
-    }
+    reconcileList(recentListEl, recentItems, {
+      emptyText: tr("sessions.emptyRecent", "暂无最近对话记录"),
+      createRow: (s) => createStandardRow(s, "recent"),
+      updateRow: (row, s) => updateStandardRow(row, s, "recent"),
+    });
 
     if (!isDragging) {
-      favoriteListEl.innerHTML = "";
-      if (favoriteItems.length === 0) {
-        renderEmptyTip(
-          favoriteListEl,
-          tr("sessions.emptyFavorites", "点击“加入”固定常用会话")
-        );
-      } else {
-        favoriteItems.forEach((s, idx) =>
-          favoriteListEl.appendChild(createFavoriteRow(s, idx, favoriteItems.length))
-        );
-      }
+      reconcileList(favoriteListEl, favoriteItems, {
+        emptyText: tr("sessions.emptyFavorites", "点击“加入”固定常用会话"),
+        createRow: (s, idx, total) => createFavoriteRow(s, idx, total),
+        updateRow: (row, s, idx, total) => updateFavoriteRow(row, s, idx, total),
+      });
     }
 
+    hasRenderedOnce = true;
+    scrollCurrentSessionIntoViewIfChanged();
     renderFavoriteAddMenu(lookup);
   }
 
@@ -1343,6 +1758,8 @@ export function createSessionsHub({
         clearTimeout(feedbackTimer);
         feedbackTimer = null;
       }
+      rowTransitionTimers.forEach((id) => clearTimeout(id));
+      rowTransitionTimers.clear();
       cleanups.forEach((fn) => fn());
       cleanups.length = 0;
     },

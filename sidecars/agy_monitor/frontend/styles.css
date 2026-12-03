@@ -2028,7 +2028,82 @@ html[lang="en"] .prompt-selector-row {
   min-width: 0;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 0.12s, opacity 0.12s;
+  transition:
+    background 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 0.18s ease,
+    padding 0.18s ease;
+}
+
+@keyframes sessionRowEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sessionRowActivatePulse {
+  0% {
+    transform: scale(0.99);
+  }
+  45% {
+    transform: scale(1.006);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes sessionBadgeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes convSwapReveal {
+  from {
+    opacity: 0.42;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.session-row.is-row-entering {
+  animation: sessionRowEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.session-row.is-just-activated {
+  animation: sessionRowActivatePulse 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.session-meta-tag.is-badge-enter {
+  animation: sessionBadgeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.session-row.is-row-exiting {
+  opacity: 0 !important;
+  max-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none;
+  transform: translate3d(-6px, 0, 0);
 }
 
 .session-row:hover {
@@ -2073,6 +2148,11 @@ html[lang="en"] .prompt-selector-row {
 .session-status-dot.is-waiting {
   background: var(--accent-amber);
   box-shadow: 0 0 0 2.5px var(--accent-amber-bg);
+}
+
+.session-status-dot.is-current {
+  background: var(--accent-blue);
+  box-shadow: 0 0 0 2.5px var(--accent-blue-bg);
 }
 
 .session-status-dot.is-idle {
@@ -2122,16 +2202,52 @@ html[lang="en"] .prompt-selector-row {
   white-space: nowrap;
 }
 
+.session-meta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.session-time-tag {
+  font-size: 10px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .session-meta-tag {
-  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 999px;
   color: var(--text-muted);
+  background: var(--bg-control);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 
 .session-meta-tag.is-running {
   color: var(--accent-teal);
+  background: var(--accent-teal-bg);
+}
+
+.session-meta-tag.is-current {
+  color: var(--accent-blue);
+  background: var(--accent-blue-bg);
+  font-weight: 600;
+}
+
+.session-meta-tag.is-idle {
+  color: var(--text-muted);
+  background: var(--bg-control);
 }
 
 .session-meta-tag.is-waiting {
@@ -13288,6 +13404,7 @@ html.ui-minimal #panelGeneral .sessions-col-right.has-favorites #recentSessionsL
 }
 
 html.ui-minimal #panelGeneral .session-row {
+  position: relative;
   width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -13296,7 +13413,49 @@ html.ui-minimal #panelGeneral .session-row {
   border: none !important;
   background: transparent;
   box-shadow: none;
-  transition: background 0.18s var(--apple-ease), transform 0.18s var(--apple-ease);
+  transition:
+    background 0.22s var(--apple-ease),
+    box-shadow 0.22s var(--apple-ease),
+    transform 0.22s var(--apple-ease),
+    opacity 0.18s var(--apple-ease),
+    max-height 0.2s var(--apple-ease),
+    padding 0.2s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .session-row .session-name {
+  transition: color 0.18s var(--apple-ease);
+}
+
+#panelGeneral .context-ring-stage,
+#panelGeneral .pie-stage,
+#panelGeneral .ctx-remaining-foot,
+#panelGeneral .context-summary-line,
+#panelGeneral .pie-legend,
+#panelGeneral .token-models-list,
+#panelGeneral .token-total-meta,
+#panelGeneral .runtime-telemetry-row .telemetry-cell {
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#panelGeneral.is-conv-switching .context-ring-stage,
+#panelGeneral.is-conv-switching .ctx-remaining-foot,
+#panelGeneral.is-conv-switching .context-summary-line,
+#panelGeneral.is-conv-switching .pie-legend,
+#panelGeneral.is-conv-switching .token-models-list,
+#panelGeneral.is-conv-switching .token-total-meta,
+#panelGeneral.is-conv-switching .runtime-telemetry-row .telemetry-cell {
+  opacity: 0.56;
+  transform: translate3d(0, 2px, 0);
+}
+
+#panelGeneral.is-conv-revealed .context-ring-stage,
+#panelGeneral.is-conv-revealed .ctx-remaining-foot,
+#panelGeneral.is-conv-revealed .context-summary-line,
+#panelGeneral.is-conv-revealed .pie-legend,
+#panelGeneral.is-conv-revealed .token-models-list,
+#panelGeneral.is-conv-revealed .token-total-meta,
+#panelGeneral.is-conv-revealed .runtime-telemetry-row .telemetry-cell {
+  animation: convSwapReveal 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.ui-minimal #panelGeneral .session-row-main,
@@ -13324,7 +13483,7 @@ html.ui-minimal #panelGeneral .session-row.is-current,
 html.ui-minimal #panelGeneral .session-row.is-active,
 html.ui-minimal #panelGeneral .session-row.is-active-conv {
   background: var(--m-strong) !important;
-  box-shadow: inset 0 0 0 1px var(--m-edge) !important;
+  box-shadow: inset 2.5px 0 0 var(--m-ink), inset 0 0 0 1px var(--m-edge-hero) !important;
   border-color: transparent !important;
 }
 
@@ -13361,21 +13520,62 @@ html.ui-minimal #panelGeneral .session-row.is-active-conv .session-name {
 }
 
 html.ui-minimal #panelGeneral .session-time,
-html.ui-minimal #panelGeneral .session-meta {
-  font-size: 11px;
+html.ui-minimal #panelGeneral .session-meta,
+html.ui-minimal #panelGeneral .session-time-tag {
+  font-size: 10.5px;
   color: var(--m-dim);
   flex-shrink: 0;
 }
 
+html.ui-minimal #panelGeneral .session-meta-tag.is-idle {
+  color: var(--m-dim);
+  background: var(--m-track);
+}
+
+html.ui-minimal #panelGeneral .session-meta-tag.is-running {
+  color: var(--apple-green);
+  background: color-mix(in srgb, var(--apple-green) 14%, transparent);
+}
+
+html.ui-minimal #panelGeneral .session-meta-tag.is-current {
+  color: var(--m-pill-active-ink);
+  background: var(--m-pill-active-bg);
+}
+
+html.ui-minimal #panelGeneral .session-meta-group {
+  transition: opacity 0.16s var(--apple-ease);
+}
+
 html.ui-minimal #panelGeneral .session-row-actions {
-  display: none;
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: var(--m-elevated);
+  border: 1px solid var(--m-edge);
+  opacity: 0;
+  pointer-events: none;
   flex-shrink: 0;
+  transition: opacity 0.16s var(--apple-ease);
+  z-index: 2;
 }
 
 html.ui-minimal #panelGeneral .session-row:hover .session-row-actions,
-html.ui-minimal #panelGeneral .session-row:focus-within .session-row-actions {
-  display: inline-flex;
+html.ui-minimal #panelGeneral .session-row:focus-visible .session-row-actions,
+html.ui-minimal #panelGeneral .session-row-actions:focus-within {
   opacity: 1;
+  pointer-events: auto;
+}
+
+html.ui-minimal #panelGeneral .session-row:hover .session-meta-group,
+html.ui-minimal #panelGeneral .session-row:focus-visible .session-meta-group,
+html.ui-minimal #panelGeneral .session-row:has(.session-row-actions:focus-within) .session-meta-group {
+  opacity: 0;
 }
 
 /* Tier 3: 底部实时运行指标栏 */

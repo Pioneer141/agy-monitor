@@ -2189,3 +2189,144 @@ test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent soli
     );
   }
 });
+
+test('sessions_hub reuses keyed .session-row DOM nodes on update and conversation switch for smooth CSS transitions', async (t) => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const css = fs.readFileSync(STYLES_CSS_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+
+  const prevGlobals = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = document;
+  const toggleCalls = [];
+  globalThis.window = {
+    location: { pathname: '/' },
+    sidecar: {
+      ui: {
+        toggleConversation(id) {
+          toggleCalls.push(id);
+        },
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const { createSessionsHub } = await import(
+    `${pathToFileURL(path.join(FRONTEND_DIR, 'components', 'sessions_hub.js')).href}?reconcile=${Date.now()}`
+  );
+  const selected = [];
+  const hub = createSessionsHub({
+    apiFetch: async () => ({ ok: true, status: 200, async json() { return { ok: true }; } }),
+    onSelectConversation: (s) => selected.push(s.id),
+  });
+  t.after(() => {
+    hub.destroy();
+    globalThis.document = prevGlobals.document;
+    globalThis.window = prevGlobals.window;
+  });
+
+  const nowTs = Date.now();
+  const payload = {
+    active: [
+      { id: 'conv-a', title: 'Session A', workspace: '/ws/one', status: 'running', modifiedMs: nowTs - 120_000 },
+      { id: 'conv-b', title: 'Session B', workspace: '/ws/two', status: 'running', modifiedMs: nowTs - 30_000 },
+    ],
+    unread: [],
+    recent: [
+      { id: 'conv-old', title: 'Old Session', workspace: '/ws/old', status: 'idle', modifiedMs: nowTs - 600_000 },
+      { id: 'conv-a', title: 'Session A', workspace: '/ws/one', status: 'running', modifiedMs: nowTs - 120_000 },
+      { id: 'conv-b', title: 'Session B', workspace: '/ws/two', status: 'running', modifiedMs: nowTs - 30_000 },
+      { id: 'conv-c', title: 'Idle Session', workspace: '/ws/three', status: 'waiting', modifiedMs: nowTs - 180_000 },
+    ],
+    favorites: [],
+    allSelectable: [],
+  };
+
+  hub.update(payload, 'conv-a');
+  const activeList = document.getElementById('activeSessionsList');
+  const recentList = document.getElementById('recentSessionsList');
+
+  // Sorted strictly by exact modifiedMs descending (conv-b newest before conv-a)
+  assert.equal(activeList.children[0].dataset.sessionId, 'conv-b');
+  assert.equal(activeList.children[1].dataset.sessionId, 'conv-a');
+  assert.deepEqual(
+    recentList.children.map((el) => el.dataset.sessionId),
+    ['conv-b', 'conv-a', 'conv-c', 'conv-old'],
+  );
+
+  const rowB = activeList.children[0];
+  const rowA = activeList.children[1];
+  assert.equal(rowA.classList.contains('is-active-conv'), true);
+  assert.equal(rowB.classList.contains('is-active-conv'), false);
+  // Running + Current session displays BOTH 运行中 and 当前 badges simultaneously
+  assert.equal(rowA.querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(rowA.querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(rowA.querySelector('.session-meta-tag.is-current').textContent, '当前');
+  assert.equal(rowB.querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(rowB.querySelector('.session-meta-tag.is-current').hidden, true);
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '未运行');
+
+  // Subsequent poll with updated title/status reuses exact DOM nodes in-place
+  hub.update(
+    {
+      ...payload,
+      active: [
+        { id: 'conv-b', title: 'Session B', workspace: '/ws/two', status: 'running', modifiedMs: nowTs - 30_000 },
+        { id: 'conv-a', title: 'Session A Renamed', workspace: '/ws/one', status: 'running', modifiedMs: nowTs - 120_000 },
+      ],
+    },
+    'conv-a',
+  );
+  assert.equal(activeList.children[0], rowB, 'Existing first active row DOM node must be reused');
+  assert.equal(activeList.children[1], rowA, 'Existing second active row DOM node must be reused');
+  assert.ok(rowA.textContent.includes('Session A Renamed'));
+
+  // Clicking row B immediately toggles .is-active-conv and keeps 运行中 while showing 当前
+  rowB.click();
+  assert.equal(toggleCalls[0], 'conv-b');
+  assert.equal(selected[0], 'conv-b');
+  assert.equal(activeList.children[0], rowB);
+  assert.equal(activeList.children[1], rowA);
+  assert.equal(rowA.classList.contains('is-active-conv'), false);
+  assert.equal(rowB.classList.contains('is-active-conv'), true);
+  assert.equal(rowB.querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(rowB.querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(rowB.querySelector('.session-meta-tag.is-current').textContent, '当前');
+  assert.equal(rowA.querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(rowA.querySelector('.session-meta-tag.is-current').hidden, true);
+  assert.equal(recentList.children[0].querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(recentList.children[0].querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(recentList.children[1].querySelector('.session-meta-tag').textContent, '运行中');
+
+  // Clicking an idle row displays BOTH 未运行 and 当前 while previous running row keeps 运行中 without 当前
+  recentList.children[2].click();
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(recentList.children[2].querySelector('.session-meta-tag.is-current').textContent, '当前');
+  assert.equal(rowB.querySelector('.session-meta-tag').textContent, '运行中');
+  assert.equal(rowB.querySelector('.session-meta-tag.is-current').hidden, true);
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(recentList.children[3].querySelector('.session-meta-tag.is-current').hidden, true);
+
+  // If activeConvId points to an older session outside recent top-12 (in allSelectable), it still appears with 未运行 + 当前
+  hub.update(
+    {
+      ...payload,
+      allSelectable: [
+        { id: 'conv-archived', title: 'Older Selected', workspace: '/ws/arch', status: 'idle', modifiedMs: nowTs - 86_400_000 },
+      ],
+    },
+    'conv-archived',
+  );
+  const archRow = recentList.children.find((el) => el.dataset.sessionId === 'conv-archived');
+  assert.ok(archRow, 'Switched older active session from allSelectable must appear in recent list');
+  assert.equal(archRow.querySelector('.session-meta-tag').textContent, '未运行');
+  assert.equal(archRow.querySelector('.session-meta-tag.is-current').hidden, false);
+  assert.equal(archRow.querySelector('.session-meta-tag.is-current').textContent, '当前');
+
+  // CSS rules for soft enter/exit & conversation reveal exist
+  assert.match(css, /\.session-row\.is-row-entering/);
+  assert.match(css, /\.session-row\.is-row-exiting/);
+  assert.match(css, /#panelGeneral\.is-conv-switching/);
+  assert.match(css, /#panelGeneral\.is-conv-revealed/);
+});

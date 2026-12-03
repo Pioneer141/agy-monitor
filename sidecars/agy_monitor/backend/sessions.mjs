@@ -210,17 +210,20 @@ export async function querySessionsHub(summariesDbPath, storage, telemetryMeta =
       // Optional child-row index on older/minimal test schemas lacking nesting_depth
     }
 
-    const mapped = rawRows.map((r) => mapRow(r, favoriteSet, nowMs));
+    const mapped = rawRows
+      .map((r) => mapRow(r, favoriteSet, nowMs))
+      .sort((a, b) => (b.modifiedMs || 0) - (a.modifiedMs || 0));
     const byId = new Map(mapped.map((m) => [m.id, m]));
 
     const active = mapped
       .filter((m) => m.status === 'running')
-      .map(({ id, title, workspace, status, modifiedMs, isFavorite }) => ({
+      .map(({ id, title, workspace, status, modifiedMs, agoText, isFavorite }) => ({
         id,
         title,
         workspace,
         status,
         modifiedMs,
+        agoText,
         isFavorite,
       }));
 
@@ -299,6 +302,7 @@ export async function querySessionsHub(summariesDbPath, storage, telemetryMeta =
           workspace: item.workspace,
           status: item.status,
           modifiedMs: item.modifiedMs,
+          agoText: item.agoText,
         });
       } else {
         favorites.push({
