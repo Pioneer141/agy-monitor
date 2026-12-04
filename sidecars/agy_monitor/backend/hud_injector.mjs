@@ -139,7 +139,15 @@ export function buildHostComposerStyleCss(rawStyleId = 'default', options = {}) 
   const tweaksCss = hasTweaks
     ? buildComposerTweaksCss(tweaks, { C, cardOnly: CARD_ONLY, popupOnly: POPUP_ONLY, liteMode })
     : '';
-  const withTweaks = (body) => (tweaksCss ? `${body}\n${tweaksCss}` : body);
+  const popupNoBackdropGuard = `/* Never apply backdrop-filter on floating popups (prevents Chromium from creating a position:fixed containing block that traps/clips cascading submenus like Usage inside model-selector-panel) */
+${POPUP_ONLY} {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}`;
+  const withTweaks = (body) => {
+    const base = tweaksCss ? `${body}\n${tweaksCss}` : body;
+    return `${base}\n${popupNoBackdropGuard}`;
+  };
 
   const commonBase = `/* Antigravity Monitor · Custom Composer Style (${styleId}${liteMode ? ' · Lite' : ''}) */
 ${W} {
@@ -160,6 +168,14 @@ ${CARD_AND_QUEUED} {
 }
 ${POPUP_ONLY} {
   transition: box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease !important;
+}
+[data-radix-popper-content-wrapper] > *:has(> [data-agy-composer-popup="1"]) {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }`;
 
   if (styleId === 'default') {
@@ -230,10 +246,10 @@ ${lightSel(C)} {
   box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), 0 0 0 1px rgba(120, 152, 206, 0.26), 0 16px 38px rgba(48, 78, 132, 0.16) !important;
 }
 ${POPUP_ONLY} {
-  background-color: rgba(18, 23, 36, ${liteMode ? '0.94' : '0.78'}) !important;
+  background-color: rgba(18, 23, 36, 0.94) !important;
 }
 ${lightSel(POPUP_ONLY)} {
-  background-color: rgba(246, 250, 255, ${liteMode ? '0.96' : '0.88'}) !important;
+  background-color: rgba(246, 250, 255, 0.96) !important;
 }`;
   }
 
@@ -518,12 +534,12 @@ ${lightSel(CF)} {
   box-shadow: 0 10px 26px rgba(37, 99, 235, 0.12) !important;
 }
 ${POPUP_ONLY} {
-  background-color: rgba(18, 22, 34, ${liteMode ? '0.95' : '0.88'}) !important;
+  background-color: rgba(18, 22, 34, 0.95) !important;
   border-bottom-color: rgba(120, 184, 255, 0.72) !important;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
 }
 ${lightSel(POPUP_ONLY)} {
-  background-color: rgba(255, 255, 255, ${liteMode ? '0.98' : '0.94'}) !important;
+  background-color: rgba(255, 255, 255, 0.97) !important;
   border-bottom-color: rgba(37, 99, 235, 0.72) !important;
   box-shadow: 0 10px 26px rgba(37, 99, 235, 0.14) !important;
 }`;
@@ -1202,7 +1218,7 @@ export function buildHostWallpaperCss(themes = {}, wallpaperDataUri = '', option
   const softSurfaceAlpha = Math.max(0.18, Math.min(0.44, 0.36 - blendFrac * 0.30)).toFixed(3);
   const composerGlassAlpha = Math.max(0.30, Math.min(0.46, 0.44 - blendFrac * 0.35)).toFixed(3);
   const bubbleGlassAlpha = Math.max(0.46, Math.min(0.66, 0.62 - blendFrac * 0.28)).toFixed(3);
-  const popupGlassAlpha = Math.max(0.64, Math.min(0.84, 1 - blendFrac * 0.92)).toFixed(3);
+  const popupGlassAlpha = Math.max(0.88, Math.min(0.95, 0.96 - blendFrac * 0.16)).toFixed(3);
   const safeUrl = wallpaperDataUri ? `url("${wallpaperDataUri}")` : 'none';
 
   const canvasLum = (0.299 * cr + 0.587 * cg + 0.114 * cb) / 255;
@@ -1497,8 +1513,8 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
 [role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
-[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
+[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
+[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
 [data-sonner-toast],
 .monaco-hover,
 .suggest-widget,
@@ -1510,14 +1526,14 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
   -webkit-backdrop-filter: none !important;
   box-shadow: inset 0 1px 0 var(--agy-lite-highlight), 0 0 0 1px var(--agy-lite-border), 0 10px 28px rgba(0, 0, 0, 0.30) !important;
 }`
-    : `/* Translucent frosted-glass popups, dropdowns, dialogs, menus, hover widgets, and tooltips (matches Scheme 1 depth with 100% crisp text) */
+    : `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (no backdrop-filter on popups so Chromium never traps/clips nested position:fixed submenus) */
 [role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="alertdialog"],
 [role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
-[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
+[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
+[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
 [data-sonner-toast],
 .monaco-hover,
 .suggest-widget,
@@ -1525,8 +1541,8 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
 .agy-fastpick,
 .context-view .monaco-menu {
   background-color: ${popupSurfaceBg} !important;
-  backdrop-filter: blur(18px) saturate(140%) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.38) !important;
 }`;
 
@@ -4389,9 +4405,18 @@ export function buildNativeHudRendererScript() {
       var matchedPopups = [];
       var resolveCanonicalPopup = function (el) {
         if (!el || el.nodeType !== 1) return el;
+        var explicitPanelSel = '[data-testid="model-selector-panel"], [data-testid="permissions-selector-panel"]';
+        if (el.matches && el.matches(explicitPanelSel)) {
+          return el;
+        }
         var popperWrap = el.closest ? el.closest('[data-radix-popper-content-wrapper]') : null;
         if (popperWrap && popperWrap.firstElementChild) {
-          return popperWrap.firstElementChild;
+          var first = popperWrap.firstElementChild;
+          if (first.querySelector) {
+            var innerPanel = first.querySelector(explicitPanelSel);
+            if (innerPanel) return innerPanel;
+          }
+          return first;
         }
         return el;
       };

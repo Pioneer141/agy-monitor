@@ -1640,6 +1640,11 @@ test('hud_injector: composer popups prevent nested double borders, never leak li
     /:not\(\[data-agy-composer-popup="1"\]\[data-agy-composer-tone="light"\]/,
     'lightSel must NEVER rewrite [data-agy-composer-popup="1"] inside :not(...) (otherwise dark-mode popups match light-mode white background)',
   );
+  assert.match(
+    swissCss,
+    /Never apply backdrop-filter on floating popups[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    'floating popups must disable backdrop-filter so Chromium never traps nested position:fixed submenus inside model-selector-panel',
+  );
 
   const wpCss = buildHostWallpaperCss(
     { composerStyle: 'swiss', opacity: 30, blur: 4 },
@@ -1648,8 +1653,13 @@ test('hud_injector: composer popups prevent nested double borders, never leak li
   );
   assert.match(
     wpCss,
-    /\[data-radix-popper-content-wrapper\] > \*:not\(\[data-agy-composer-popup="1"\]\):not\(\[data-agy-composer-popup="1"\] \*\)/,
-    'wallpaper popupSurfaceBlock must not double-paint inner popups inside a styled composer popup',
+    /\[data-radix-popper-content-wrapper\] > \*:not\(\[data-agy-composer-popup="1"\]\):not\(\[data-agy-composer-popup="1"\] \*\):not\(:has\(> \[data-agy-composer-popup="1"\]\)\)/,
+    'wallpaper popupSurfaceBlock must not double-paint outer wrappers or inner popups inside a styled composer popup',
+  );
+  assert.match(
+    wpCss,
+    /\[role="dialog"\]:not\(\[data-agy-composer-popup="1"\]\)[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    'wallpaper popupSurfaceBlock must disable backdrop-filter on popups to avoid Chromium position:fixed containing-block clipping',
   );
   assert.match(
     wpCss,

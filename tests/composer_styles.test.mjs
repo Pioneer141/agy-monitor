@@ -77,9 +77,9 @@ test('composer_styles: tweaks normalization, default+tweaks CSS, custom CSS sani
   const deckCss = buildHostComposerStyleCss('deck');
   assert.doesNotMatch(deckCss, /\[data-agy-composer-popup="1"\][^{]*\{[^}]*overflow:\s*hidden/);
 
-  // Zen & glass presets keep composer popups legible over chat content
+  // Zen & glass presets keep composer popups legible over chat content (without backdrop-filter)
   const zenCss = buildHostComposerStyleCss('zen');
-  assert.match(zenCss, /\[data-agy-composer-popup="1"\][\s\S]*?background-color:\s*rgba\(18,\s*22,\s*34,\s*0\.88\)/);
+  assert.match(zenCss, /\[data-agy-composer-popup="1"\][\s\S]*?background-color:\s*rgba\(18,\s*22,\s*34,\s*0\.95\)/);
 
   // Lite mode strips backdrop-filter blur from tweaks too
   const liteTweaked = buildComposerTweaksCss({ radius: 20, blur: 24 }, { C: '.surface-composer-card', liteMode: true });

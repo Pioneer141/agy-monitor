@@ -354,11 +354,11 @@ export function buildComposerTweaksCss(rawTweaks, { C, cardOnly = '', popupOnly 
   }
   if (t.blur !== null) {
     if (liteMode || t.blur === 0) {
-      sharedDecls.push('  backdrop-filter: none !important;');
-      sharedDecls.push('  -webkit-backdrop-filter: none !important;');
+      cardOnlyDecls.push('  backdrop-filter: none !important;');
+      cardOnlyDecls.push('  -webkit-backdrop-filter: none !important;');
     } else {
-      sharedDecls.push(`  backdrop-filter: blur(${t.blur}px) saturate(140%) !important;`);
-      sharedDecls.push(`  -webkit-backdrop-filter: blur(${t.blur}px) saturate(140%) !important;`);
+      cardOnlyDecls.push(`  backdrop-filter: blur(${t.blur}px) saturate(140%) !important;`);
+      cardOnlyDecls.push(`  -webkit-backdrop-filter: blur(${t.blur}px) saturate(140%) !important;`);
     }
   }
   if (t.padding !== null) {
