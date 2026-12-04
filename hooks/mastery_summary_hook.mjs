@@ -1,11 +1,11 @@
 /**
- * Official Antigravity PreInvocation lifecycle hook for AGY Console "掌握 (Mastery)" tab.
+ * Official Antigravity PreInvocation & Stop lifecycle hook for AGY Console "掌握 (Mastery)" tab.
  *
  * - Default OFF: when mastery_config.json is missing, disabled, or using thirdparty mode,
  *   returns `{}` immediately (<10ms, zero injection, zero token overhead).
  * - `/compact` (on-demand context compaction) is skipped entirely: it is a host maintenance
  *   invocation, not a user task, so it must not receive the progress prompt nor overwrite state.
- * - When enabled with `source === "self"`:
+ * - PreInvocation (when enabled with `source === "self"`):
  *   1) At the start of a new user task (first invocation for a given lastUserInput), appends
  *      a concise tail systemMessage instructing the running Agent to emit a ~30-char kid-friendly
  *      opening thought + `[AGY_PROGRESS|10%|...]` before its tool calls (same turn, no stopping).
@@ -13,6 +13,10 @@
  *      a minimal tail systemMessage asking for `[AGY_PROGRESS|<0-100>%|<10字以内通俗总结>]`
  *      alongside its next tool call. Because messages are appended strictly at the tail and never
  *      mutate history prefix, Prompt Cache hit rate stays ~99%+.
+ * - Stop (when enabled with `source === "self"`):
+ *   Deterministic safety net for `NO_TOOL_CALL` stalls where the model outputs only a bare
+ *   `[AGY_PROGRESS|<1..99>%|...]` tag (or tag + short in-progress sentence) without issuing
+ *   a tool call. Guarded by `fullyIdle`, `continuationActive`, and persisted step/input locks.
  */
 
 import crypto from 'node:crypto';
@@ -278,7 +282,7 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   let nextConvState = null;
   if (isNewUserTask) {
     instruction =
-      '【AGY掌握·开场汇报】仅本轮输出`[AGY_PROGRESS|10%|10字以内纯中文]`，空一行附30字中文首步（禁裸标签），同轮调工具勿停；无钩子轮严禁再输出。';
+      '【AGY掌握·开场汇报】本轮调工具前置`[AGY_PROGRESS|10%|10字内纯中文]`并空一行附30字中文首步（禁裸标签、禁发进度即停）；无钩子轮禁发。';
     nextConvState = {
       lastInputHash: inputHash || prev.lastInputHash || '',
       lastInvocationNum: invocationNum,
@@ -291,7 +295,7 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
     const elapsed = nowMs - Number(prev.lastPromptAtMs || 0);
     if (elapsed >= effectiveFreqMs) {
       instruction =
-        '【AGY掌握】仅本轮输出`[AGY_PROGRESS|进度%|10字以内纯中文]`，空一行附1句中文进展（禁裸标签），同轮调工具勿停；无钩子轮严禁重复。';
+        '【AGY掌握】本轮调工具前置`[AGY_PROGRESS|进度%|10字以内纯中文]`并空一行附1句进展（禁裸标签、禁发进度即停）；无钩子轮勿重发。';
       nextConvState = {
         lastInputHash: inputHash || prev.lastInputHash || '',
         lastInvocationNum: invocationNum,
@@ -321,11 +325,167 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   };
 }
 
+const PROGRESS_PREFIX_RE =
+  /^[\s]*[\[\【]\s*AGY_PROGRESS\s*[|｜]\s*(\d{1,3})\s*%?\s*[|｜]\s*([^\]\】\r\n]+?)\s*[\]\】]/i;
+const ACP_FOLD_TAIL_RE = /📦\s*\[ACP\][\s\S]*$/;
+const NON_STALL_CONTENT_RE =
+  /(已完成|已经完成|全部完成|处理完成|修复完成|请确认|请检查|请提供|请问|请先|请运行|请手动|请重启|需要你|需要您|是否需要|等你|等待你|已暂停|无法继续|没有发现|未发现|已为您|已帮你|好了|搞定)/;
+const IN_PROGRESS_SIGNAL_RE =
+  /(正在|马上|接下来|继续|即将|先去|再去|现立刻|稍后|开始|排查中|核查中|处理中|读取中|分析中|校验中|生成中|修复中|检查中|准备)/;
+const STOP_TRANSCRIPT_TAIL_BYTES = 64 * 1024;
+
+export function isProgressOnlyStall(content) {
+  if (typeof content !== 'string') return null;
+  const match = PROGRESS_PREFIX_RE.exec(content);
+  if (!match) return null;
+
+  const percent = Math.min(100, Math.max(0, Number(match[1])));
+  if (!Number.isFinite(percent) || percent >= 100) return null;
+
+  const summary = String(match[2] || '').trim();
+  const rest = content.slice(match[0].length).replace(ACP_FOLD_TAIL_RE, '').trim();
+
+  if (rest.length === 0) {
+    return { percent, summary, reason: 'bare_tag' };
+  }
+
+  if (rest.length <= 120) {
+    if (/[?？]/.test(rest)) return null;
+    if (/\n\s*(?:[-*]|\d+\.)\s|```/.test(rest)) return null;
+    if (NON_STALL_CONTENT_RE.test(rest)) return null;
+    if (IN_PROGRESS_SIGNAL_RE.test(rest)) {
+      return { percent, summary, reason: 'progress_only_sentence' };
+    }
+  }
+
+  return null;
+}
+
+function resolveTranscriptCandidate(transcriptPath, { activeDataDir, convId } = {}) {
+  if (typeof transcriptPath === 'string' && transcriptPath.trim()) {
+    return transcriptPath.trim();
+  }
+  if (!convId || convId === 'default') return '';
+  let appData = process.env.AGY_MONITOR_APP_DATA_DIR ? path.resolve(process.env.AGY_MONITOR_APP_DATA_DIR) : '';
+  if (!appData && activeDataDir) {
+    const parent = path.dirname(activeDataDir);
+    if (path.basename(parent) === 'plugin_data') {
+      appData = path.dirname(parent);
+    }
+  }
+  if (!appData) {
+    appData = path.join(os.homedir(), '.gemini', 'antigravity');
+  }
+  return path.join(appData, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+}
+
+function readLastPlannerResponse(transcriptPath, opts = {}) {
+  const target = resolveTranscriptCandidate(transcriptPath, opts);
+  if (!target) return null;
+  let fd = null;
+  try {
+    fd = fs.openSync(target, 'r');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) return null;
+    const start = Math.max(0, st.size - STOP_TRANSCRIPT_TAIL_BYTES);
+    const len = st.size - start;
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, start);
+    let text = buf.subarray(0, bytesRead).toString('utf8');
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
+    const lines = text.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let row = null;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!row || typeof row !== 'object') continue;
+      if (row.type === 'USER_INPUT') break;
+      if (row.type === 'PLANNER_RESPONSE') return row;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function evaluateMasteryStopHook(payload, { pluginDataDir, nowMs = Date.now() } = {}) {
+  if (!payload || typeof payload !== 'object') return {};
+  if (payload.terminationReason !== 'NO_TOOL_CALL') return {};
+  if (payload.fullyIdle === false) return {};
+  if (payload.continuationActive === true) return {};
+
+  const lastUserInput = typeof payload.lastUserInput === 'string' ? payload.lastUserInput : '';
+  if (isCompactionInvocation(lastUserInput)) return {};
+
+  const candidateDirs = resolvePluginDataDirs(pluginDataDir);
+  const { rawCfg, activeDataDir } = readLatestMasteryConfig(candidateDirs);
+  const cfg =
+    rawCfg && typeof rawCfg === 'object'
+      ? rawCfg
+      : { enabled: false, source: 'self', frequency: '1m', thinking: 'low' };
+  if (cfg.enabled !== true || cfg.source !== 'self') return {};
+
+  const convId =
+    typeof payload.conversationId === 'string' && payload.conversationId.trim()
+      ? payload.conversationId.trim()
+      : 'default';
+
+  const { prev: existingPrev, perConvPath } = readConvHookState(activeDataDir, convId);
+  const prev = existingPrev || {};
+
+  const lastStep = readLastPlannerResponse(payload.transcriptPath, { activeDataDir, convId });
+  if (!lastStep) return {};
+  if (Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0) return {};
+
+  const stepIndex = typeof lastStep.step_index === 'number' && Number.isFinite(lastStep.step_index)
+    ? lastStep.step_index
+    : null;
+  const inputHash = hashText(lastUserInput) || prev.lastInputHash || '';
+
+  if (stepIndex !== null && prev.lastAutoContinueStepIndex === stepIndex) return {};
+  if (inputHash && prev.lastAutoContinueInputHash === inputHash) return {};
+
+  const stall = isProgressOnlyStall(lastStep.content);
+  if (!stall) return {};
+
+  writeJsonAtomicSync(perConvPath, {
+    ...prev,
+    ...(stepIndex !== null ? { lastAutoContinueStepIndex: stepIndex } : {}),
+    ...(inputHash ? { lastAutoContinueInputHash: inputHash } : {}),
+    lastAutoContinueAtMs: nowMs,
+    updatedAtMs: nowMs,
+  });
+
+  return {
+    decision: 'continue',
+    reason: `【AGY掌握·防断连续跑】上一条回复仅输出了未完成进度汇报（${stall.percent}%）而未附带工具调用，导致执行意外中断。请勿重复输出 \`[AGY_PROGRESS|...]\`，直接调用下一步工具继续完成任务；如确实已完成或需用户确认，请给出完整说明。`,
+  };
+}
+
 function main() {
   try {
     const raw = readStdinUtf8();
     const payload = raw && raw.trim() ? JSON.parse(raw) : {};
-    const out = evaluateMasteryHook(payload);
+    const out =
+      payload?.hookEventName === 'Stop'
+        ? evaluateMasteryStopHook(payload)
+        : evaluateMasteryHook(payload);
     process.stdout.write(`${JSON.stringify(out)}\n`);
   } catch {
     process.stdout.write('{}\n');

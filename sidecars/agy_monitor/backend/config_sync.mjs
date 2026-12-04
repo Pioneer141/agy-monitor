@@ -318,6 +318,13 @@ const MASTERY_HOOK_TEMPLATE = Object.freeze({
       timeout: 5,
     },
   ],
+  Stop: [
+    {
+      type: 'command',
+      command: 'node ./hooks/mastery_summary_hook.mjs',
+      timeout: 5,
+    },
+  ],
 });
 
 /**
@@ -402,14 +409,19 @@ export async function syncMasteryHook(paths, masteryConfig) {
   }
   const prevEntry = doc[MASTERY_HOOK_KEY];
   const prevEnabled = prevEntry ? prevEntry.enabled !== false : false;
-  if (existed && prevEntry && prevEnabled === want) {
+  const hasStop = Boolean(prevEntry && Array.isArray(prevEntry.Stop) && prevEntry.Stop.length > 0);
+  if (existed && prevEntry && prevEnabled === want && hasStop) {
     return { ok: true, enabled: want, hooksFile, unchanged: true };
   }
   const nextDoc = {
     ...doc,
     [MASTERY_HOOK_KEY]:
       prevEntry && typeof prevEntry === 'object'
-        ? { ...prevEntry, enabled: want }
+        ? {
+            ...prevEntry,
+            ...(hasStop ? {} : { Stop: MASTERY_HOOK_TEMPLATE.Stop }),
+            enabled: want,
+          }
         : { ...MASTERY_HOOK_TEMPLATE, enabled: want },
   };
   await atomicWriteJson(hooksFile, nextDoc);

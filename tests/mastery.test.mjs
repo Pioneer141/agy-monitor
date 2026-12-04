@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { evaluateMasteryHook } from '../hooks/mastery_summary_hook.mjs';
+import {
+  evaluateMasteryHook,
+  evaluateMasteryStopHook,
+  isProgressOnlyStall,
+} from '../hooks/mastery_summary_hook.mjs';
+import { syncMasteryHook } from '../sidecars/agy_monitor/backend/config_sync.mjs';
 import {
   COMPACT_TRANSCRIPT_TAIL_BYTES,
   buildMasterySnapshot,
@@ -78,6 +83,7 @@ test('PreInvocation mastery_summary_hook respects default-off, PLUGIN_DATA fallb
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /AGY_PROGRESS\|10%/);
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /空一行/);
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /禁裸标签/);
+  assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /禁发进度即停/);
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /无钩子/);
 
   // 4. Within frequency window (15s < 30s) -> zero injection (cache untouched)
@@ -97,6 +103,7 @@ test('PreInvocation mastery_summary_hook respects default-off, PLUGIN_DATA fallb
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /AGY_PROGRESS/);
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /空一行/);
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /禁裸标签/);
+  assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /禁发进度即停/);
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /无钩子/);
 
   // 6. Turning OFF mid-conversation -> emits ONE-SHOT stop notice to break format inertia, then {} forever
@@ -836,4 +843,288 @@ test('queryCompactSessionProgress uses per-convId LRU cache, skips unchanged fil
   assert.equal(pub.getProgressCacheSize(), 2);
   pub.pruneProgressCache();
   assert.equal(pub.getProgressCacheSize(), 1, 'pruneProgressCache drops sessions no longer in active candidate set');
+});
+
+test('Stop mastery_summary_hook recovers bare-tag and short in-progress stalls while preventing false triggers and loops', async (t) => {
+  const { root, paths, storage } = makeTempEnv(t);
+  await storage.updateMasteryConfig({ enabled: true, source: 'self', frequency: '1m' });
+
+  const writeTr = (convId, rows) => {
+    const dir = path.join(paths.brainDir, convId, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const fp = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(fp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    return fp;
+  };
+
+  // 0. isProgressOnlyStall unit cases
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|45%|校验佩恩全部文本词条]')?.reason, 'bare_tag');
+  assert.equal(
+    isProgressOnlyStall('[AGY_PROGRESS|80%|核实HitOne及setDestination对切磋的影响]')?.reason,
+    'bare_tag',
+  );
+  assert.equal(
+    isProgressOnlyStall('[AGY_PROGRESS|70%|打包火影整合包中]\n\n正在整理火影角色与佩恩六道相关 MOD，立即校验结构。')?.reason,
+    'progress_only_sentence',
+  );
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|100%|后台内存排查完成]\n\n已完成全部排查并发回报告。'), null);
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|45%|排查完成] 已完成检查，请确认是否继续？'), null);
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|45%|等待确认] 需要你手动重启游戏后再测。'), null);
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|45%|暂停等待] 无法继续，缺少管理员权限。'), null);
+  assert.equal(isProgressOnlyStall('[AGY_PROGRESS|45%|正常回复]\n\n' + '说明'.repeat(70)), null);
+  assert.equal(isProgressOnlyStall('普通的回答，没有进度标签'), null);
+
+  // 1. Bare tag stall in transcript -> returns decision: "continue"
+  const trBare = writeTr('conv-stop-bare', [
+    { step_index: 1, type: 'USER_INPUT', content: '<USER_REQUEST>汉化mod</USER_REQUEST>' },
+    { step_index: 2, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|45%|校验佩恩全部文本词条]', tool_calls: [] },
+  ]);
+  const resBare = evaluateMasteryStopHook(
+    {
+      hookEventName: 'Stop',
+      conversationId: 'conv-stop-bare',
+      transcriptPath: trBare,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+      lastUserInput: '汉化mod',
+    },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 4_000_000 },
+  );
+  assert.equal(resBare.decision, 'continue');
+  assert.match(resBare.reason, /45%/);
+  assert.match(resBare.reason, /请勿重复输出/);
+
+  // 2. Anti-loop: same step_index or same lastUserInput without continuationActive -> strictly {}
+  const resRepeatSameTurn = evaluateMasteryStopHook(
+    {
+      hookEventName: 'Stop',
+      conversationId: 'conv-stop-bare',
+      transcriptPath: trBare,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+      lastUserInput: '汉化mod',
+    },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 4_001_000 },
+  );
+  assert.deepEqual(resRepeatSameTurn, {});
+
+  // 3. New user input in same conversation -> resets lock and protects again on bare tag
+  const trNewInput = writeTr('conv-stop-bare', [
+    { step_index: 1, type: 'USER_INPUT', content: '<USER_REQUEST>汉化mod</USER_REQUEST>' },
+    { step_index: 2, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|45%|校验佩恩全部文本词条]', tool_calls: [] },
+    { step_index: 3, type: 'USER_INPUT', content: '<USER_REQUEST>继续查切磋钩子</USER_REQUEST>' },
+    { step_index: 4, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|80%|核实HitOne及setDestination对切磋的影响]', tool_calls: [] },
+  ]);
+  const resNewInput = evaluateMasteryStopHook(
+    {
+      hookEventName: 'Stop',
+      conversationId: 'conv-stop-bare',
+      transcriptPath: trNewInput,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+      lastUserInput: '继续查切磋钩子',
+    },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 4_010_000 },
+  );
+  assert.equal(resNewInput.decision, 'continue');
+  assert.match(resNewInput.reason, /80%/);
+
+  // 4. Short in-progress sentence stall -> returns decision: "continue"
+  const trSentence = writeTr('conv-stop-sentence', [
+    { step_index: 1, type: 'USER_INPUT', content: '<USER_REQUEST>打包</USER_REQUEST>' },
+    {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      content: '[AGY_PROGRESS|70%|打包火影整合包中]\n\n正在整理火影角色并立即校验压缩包结构。',
+    },
+  ]);
+  const resSentence = evaluateMasteryStopHook(
+    {
+      hookEventName: 'Stop',
+      conversationId: 'conv-stop-sentence',
+      transcriptPath: trSentence,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+      lastUserInput: '打包',
+    },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 4_020_000 },
+  );
+  assert.equal(resSentence.decision, 'continue');
+
+  // 5. All non-stall guards must return {}
+  const trNonStallGuards = writeTr('conv-stop-guards', [
+    { step_index: 1, type: 'USER_INPUT', content: '<USER_REQUEST>检查</USER_REQUEST>' },
+    { step_index: 2, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|45%|检验中]', tool_calls: [] },
+  ]);
+
+  // 5a. fullyIdle === false (background task running, intentional wait)
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-guards',
+        transcriptPath: trNonStallGuards,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: false,
+        continuationActive: false,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 5b. continuationActive === true
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-guards',
+        transcriptPath: trNonStallGuards,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: true,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 5c. Non-NO_TOOL_CALL terminationReason
+  for (const reason of ['USER_CANCELED', 'ERROR', 'MAX_INVOCATIONS']) {
+    assert.deepEqual(
+      evaluateMasteryStopHook(
+        {
+          hookEventName: 'Stop',
+          conversationId: 'conv-stop-guards',
+          transcriptPath: trNonStallGuards,
+          terminationReason: reason,
+          fullyIdle: true,
+          continuationActive: false,
+          lastUserInput: '检查',
+        },
+        { pluginDataDir: paths.pluginDataDir },
+      ),
+      {},
+    );
+  }
+
+  // 5d. /compact
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-guards',
+        transcriptPath: trNonStallGuards,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+        lastUserInput: '/compact',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 5e. Last PLANNER_RESPONSE actually has tool_calls
+  const trWithTools = writeTr('conv-stop-tools', [
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|45%|读取中]', tool_calls: [{ name: 'read_file' }] },
+  ]);
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-tools',
+        transcriptPath: trWithTools,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 5f. Percent === 100 or normal answer
+  const trDone100 = writeTr('conv-stop-100', [
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '[AGY_PROGRESS|100%|全部完成]\n\n已处理完毕。', tool_calls: [] },
+  ]);
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-100',
+        transcriptPath: trDone100,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 5g. Disabled or thirdparty mode -> {}
+  await storage.updateMasteryConfig({ enabled: false, source: 'self' });
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-guards',
+        transcriptPath: trNonStallGuards,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+  await storage.updateMasteryConfig({ enabled: true, source: 'thirdparty' });
+  assert.deepEqual(
+    evaluateMasteryStopHook(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv-stop-guards',
+        transcriptPath: trNonStallGuards,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+        lastUserInput: '检查',
+      },
+      { pluginDataDir: paths.pluginDataDir },
+    ),
+    {},
+  );
+
+  // 6. syncMasteryHook backfills missing Stop handler on legacy hooks.json while syncing enabled
+  const legacyHooksFile = path.join(root, 'legacy-hooks.json');
+  fs.writeFileSync(
+    legacyHooksFile,
+    JSON.stringify({
+      'agy-mastery-self-summary': {
+        enabled: true,
+        PreInvocation: [{ type: 'command', command: 'node ./hooks/mastery_summary_hook.mjs', timeout: 5 }],
+      },
+    }),
+    'utf8',
+  );
+  const syncRes = await syncMasteryHook({ hooksFile: legacyHooksFile }, { enabled: true, source: 'self' });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.unchanged, undefined);
+  const syncedDoc = JSON.parse(fs.readFileSync(legacyHooksFile, 'utf8'));
+  assert.equal(syncedDoc['agy-mastery-self-summary'].enabled, true);
+  assert.equal(Array.isArray(syncedDoc['agy-mastery-self-summary'].Stop), true);
+  assert.equal(syncedDoc['agy-mastery-self-summary'].Stop[0].command, 'node ./hooks/mastery_summary_hook.mjs');
+
+  const syncNoop = await syncMasteryHook({ hooksFile: legacyHooksFile }, { enabled: true, source: 'self' });
+  assert.equal(syncNoop.unchanged, true);
 });
