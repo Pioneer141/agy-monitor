@@ -7,6 +7,7 @@ import { estimateTokens } from './presets_builtin.mjs';
 
 const DAY_MS = 24 * 3600 * 1000;
 const BASE_SYSTEM_ESTIMATE = 12800;
+export const SAFETY_AUDIT_MODEL_ID = '__safety_audit__';
 
 const MODEL_API_PRICING_PER_1M = [
   { match: 'flash', uncached: 0.30, cacheRead: 0.03, output: 2.50 },
@@ -31,6 +32,17 @@ export function estimateModelCostUsd(modelId, uncachedInput, cacheRead, output) 
       Math.max(0, output) * rates.output) /
     1_000_000;
   return Number(cost.toFixed(4));
+}
+
+export function estimateSafetyAuditCostUsd(stage, underlyingModel, inputTokens, outputTokens) {
+  const raw = String(underlyingModel || '').trim().toLowerCase();
+  const hasKnownTier = MODEL_API_PRICING_PER_1M.some((entry) => raw.includes(entry.match));
+  const pricingKey = hasKnownTier
+    ? raw
+    : Number(stage) === 3
+      ? 'gemini-4-hydrogen-sonar'
+      : 'flash-lite';
+  return estimateModelCostUsd(pricingKey, inputTokens, 0, outputTokens);
 }
 
 export function estimateTokensFromText(text) {
@@ -185,11 +197,28 @@ function openReadOnlyCacheDb(cacheDbPath) {
 const rulesTokenCache = new Map();
 const schemaHasUpstreamCache = new Map();
 const schemaHasStepUpstreamCache = new Map();
+const schemaHasSafetyAuditCache = new Map();
 
 export function clearTelemetryTransientCaches() {
   rulesTokenCache.clear();
   schemaHasUpstreamCache.clear();
   schemaHasStepUpstreamCache.clear();
+  schemaHasSafetyAuditCache.clear();
+}
+
+function dbHasSafetyAuditTable(db, cacheDbPath) {
+  if (cacheDbPath && schemaHasSafetyAuditCache.has(cacheDbPath)) {
+    return schemaHasSafetyAuditCache.get(cacheDbPath);
+  }
+  const row = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'safety_audit_ledger'`)
+    .get();
+  const has = Boolean(row?.name);
+  if (cacheDbPath && has) {
+    if (schemaHasSafetyAuditCache.size > 16) schemaHasSafetyAuditCache.clear();
+    schemaHasSafetyAuditCache.set(cacheDbPath, true);
+  }
+  return has;
 }
 
 function dbHasUpstreamModelCols(db, cacheDbPath) {
@@ -442,6 +471,107 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
               };
             })
             .sort((a, b) => b.totalTokens - a.totalTokens);
+
+          if (dbHasSafetyAuditTable(db, cacheDbPath)) {
+            const auditSql =
+              scope === 'current' && targetConvId
+                ? `SELECT stage,
+                          underlying_model,
+                          COUNT(*) AS calls,
+                          SUM(CASE WHEN triggered != 0 THEN 1 ELSE 0 END) AS triggeredCalls,
+                          SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errorCalls,
+                          COALESCE(SUM(input_chars), 0) AS inputChars,
+                          COALESCE(SUM(output_chars), 0) AS outputChars,
+                          COALESCE(SUM(input_tokens), 0) AS inputTokens,
+                          COALESCE(SUM(output_tokens), 0) AS outputTokens
+                   FROM safety_audit_ledger
+                   WHERE conv_id = ?
+                     AND created_at_ms >= ?
+                   GROUP BY stage, underlying_model`
+                : `SELECT stage,
+                          underlying_model,
+                          COUNT(*) AS calls,
+                          SUM(CASE WHEN triggered != 0 THEN 1 ELSE 0 END) AS triggeredCalls,
+                          SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errorCalls,
+                          COALESCE(SUM(input_chars), 0) AS inputChars,
+                          COALESCE(SUM(output_chars), 0) AS outputChars,
+                          COALESCE(SUM(input_tokens), 0) AS inputTokens,
+                          COALESCE(SUM(output_tokens), 0) AS outputTokens
+                   FROM safety_audit_ledger
+                   WHERE created_at_ms >= ?
+                   GROUP BY stage, underlying_model`;
+            const auditRows =
+              scope === 'current' && targetConvId
+                ? db.prepare(auditSql).all(targetConvId, sinceMs)
+                : db.prepare(auditSql).all(sinceMs);
+
+            if (auditRows.length > 0) {
+              let auditCalls = 0;
+              let auditIn = 0;
+              let auditOut = 0;
+              let auditCostUsd = 0;
+              const auditMeta = {
+                calls: 0,
+                stage2Calls: 0,
+                stage2Tokens: 0,
+                stage2Chars: 0,
+                stage2CostUsd: 0,
+                stage3Calls: 0,
+                stage3Tokens: 0,
+                stage3Chars: 0,
+                stage3CostUsd: 0,
+                triggeredCalls: 0,
+                errorCalls: 0,
+                totalInputChars: 0,
+                totalOutputChars: 0,
+              };
+              for (const ar of auditRows) {
+                const stg = Number(ar.stage || 2);
+                const calls = Number(ar.calls || 0);
+                const inTok = Math.max(0, Number(ar.inputTokens || 0));
+                const outTok = Math.max(0, Number(ar.outputTokens || 0));
+                const inChars = Math.max(0, Number(ar.inputChars || 0));
+                const outChars = Math.max(0, Number(ar.outputChars || 0));
+                const rowCost = estimateSafetyAuditCostUsd(stg, ar.underlying_model, inTok, outTok);
+                auditCalls += calls;
+                auditIn += inTok;
+                auditOut += outTok;
+                auditCostUsd += rowCost;
+                auditMeta.calls += calls;
+                auditMeta.triggeredCalls += Number(ar.triggeredCalls || 0);
+                auditMeta.errorCalls += Number(ar.errorCalls || 0);
+                auditMeta.totalInputChars += inChars;
+                auditMeta.totalOutputChars += outChars;
+                if (stg === 3) {
+                  auditMeta.stage3Calls += calls;
+                  auditMeta.stage3Tokens += inTok + outTok;
+                  auditMeta.stage3Chars += inChars + outChars;
+                  auditMeta.stage3CostUsd = Number((auditMeta.stage3CostUsd + rowCost).toFixed(4));
+                } else {
+                  auditMeta.stage2Calls += calls;
+                  auditMeta.stage2Tokens += inTok + outTok;
+                  auditMeta.stage2Chars += inChars + outChars;
+                  auditMeta.stage2CostUsd = Number((auditMeta.stage2CostUsd + rowCost).toFixed(4));
+                }
+              }
+              if (auditCalls > 0) {
+                tokenModels.push({
+                  model: SAFETY_AUDIT_MODEL_ID,
+                  totalTokens: auditIn + auditOut,
+                  estimatedCostUsd: Number(auditCostUsd.toFixed(4)),
+                  isUnpriced: false,
+                  isEstimated: true,
+                  isSafetyAudit: true,
+                  uncachedInput: auditIn,
+                  cacheRead: 0,
+                  output: auditOut,
+                  cacheHitPct: 0,
+                  auditMeta,
+                });
+                tokenModels.sort((a, b) => b.totalTokens - a.totalTokens);
+              }
+            }
+          }
         }
       } catch {
         // Transient SQLITE_BUSY or schema initialization race: degrade gracefully to empty telemetry
@@ -500,8 +630,8 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
     const rowIn = Number(activeRow.latest_uncached_input || 0);
     const rowCache = Number(activeRow.latest_cache_read || 0);
     const rowTotalIn = rowIn + rowCache;
-    const globalTodayHit =
-      tokenModels.length > 0 ? tokenModels[0].cacheHitPct : 0;
+    const firstRegularModel = tokenModels.find((m) => !m.isSafetyAudit);
+    const globalTodayHit = firstRegularModel ? firstRegularModel.cacheHitPct : 0;
     const cacheHitPct = isEmptySelectedConv
       ? 0
       : rowTotalIn > 0
@@ -822,6 +952,27 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       .filter((r) => Boolean(r.modelKey))
       .map((r) => ({ id: String(r.modelKey), calls: Number(r.calls || 0) }));
 
+    const hasSafetyAudit = dbHasSafetyAuditTable(db, cacheDbPath);
+    const auditScopeWhere = [`created_at_ms >= ?`];
+    const auditScopeParams = [sinceMs];
+    if (scope === 'current') {
+      auditScopeWhere.push(`conv_id = ?`);
+      auditScopeParams.push(convId);
+    }
+    if (hasSafetyAudit) {
+      const auditCountRow = db
+        .prepare(`SELECT COUNT(*) AS calls FROM safety_audit_ledger WHERE ${auditScopeWhere.join(' AND ')}`)
+        .get(...auditScopeParams);
+      const auditTotalCalls = Number(auditCountRow?.calls || 0);
+      if (auditTotalCalls > 0) {
+        models.push({ id: SAFETY_AUDIT_MODEL_ID, calls: auditTotalCalls });
+        models.sort((a, b) => b.calls - a.calls);
+      }
+    }
+
+    const includeStepRows = modelFilter !== SAFETY_AUDIT_MODEL_ID;
+    const includeAuditRows = hasSafetyAudit && (!modelFilter || modelFilter === SAFETY_AUDIT_MODEL_ID);
+
     // 2. Filtered predicates
     const whereParts = [...scopeWhere];
     const params = [...scopeParams];
@@ -832,7 +983,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       whereParts.push(isErrorExpr);
     }
 
-    if (modelFilter) {
+    if (modelFilter && includeStepRows) {
       if (modelFilter === '__unrecorded__') {
         whereParts.push(`(${reqEffectiveModelExpr} IS NULL) AND step_type = 'PLANNER_RESPONSE'`);
       } else {
@@ -843,79 +994,131 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
 
     const whereSql = whereParts.join(' AND ');
 
+    const auditWhereParts = [...auditScopeWhere];
+    const auditParams = [...auditScopeParams];
+    if (statusFilter === 'ok') {
+      auditWhereParts.push(`status = 'ok'`);
+    } else if (statusFilter === 'error') {
+      auditWhereParts.push(`status != 'ok'`);
+    }
+    const auditWhereSql = auditWhereParts.join(' AND ');
+
     // 3. Aggregate summary across all matching rows
-    const aggRow = db
-      .prepare(
-        `SELECT COUNT(*) AS totalCount,
-                SUM(CASE WHEN ${isErrorExpr} THEN 1 ELSE 0 END) AS errorCount,
-                COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
-                COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
-                COALESCE(SUM(output_tokens), 0) AS sumOutput,
-                COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS speedOutSum,
-                COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN duration_ms ELSE 0 END), 0) AS speedDurMsSum
-         FROM step_ledger
-         WHERE ${whereSql}`
-      )
-      .get(...params);
-
-    const costRows = db
-      .prepare(
-        `SELECT COALESCE(${reqEffectiveModelExpr}, '__unrecorded__') AS modelKey,
-                step_type,
-                COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
-                COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
-                COALESCE(SUM(output_tokens), 0) AS sumOutput
-         FROM step_ledger
-         WHERE ${whereSql}
-         GROUP BY modelKey, step_type`
-      )
-      .all(...params);
-
+    let totalCount = 0;
+    let errorCount = 0;
+    let uncachedInput = 0;
+    let cacheRead = 0;
+    let stepTotalInput = 0;
+    let totalOutput = 0;
+    let speedOutSum = 0;
+    let speedDurMsSum = 0;
     let estimatedCostUsd = 0;
     let hasUnpriced = false;
-    for (const cr of costRows) {
-      const mKey = String(cr.modelKey || '');
-      const uIn = Number(cr.sumUncachedIn || 0);
-      const cRead = Number(cr.sumCacheRead || 0);
-      const out = Number(cr.sumOutput || 0);
-      if (uIn === 0 && cRead === 0 && out === 0) continue;
-      if (!mKey || mKey === '__unrecorded__') {
-        hasUnpriced = true;
-      } else {
-        estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+
+    if (includeStepRows) {
+      const aggRow = db
+        .prepare(
+          `SELECT COUNT(*) AS totalCount,
+                  SUM(CASE WHEN ${isErrorExpr} THEN 1 ELSE 0 END) AS errorCount,
+                  COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
+                  COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
+                  COALESCE(SUM(output_tokens), 0) AS sumOutput,
+                  COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS speedOutSum,
+                  COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN duration_ms ELSE 0 END), 0) AS speedDurMsSum
+           FROM step_ledger
+           WHERE ${whereSql}`
+        )
+        .get(...params);
+
+      const costRows = db
+        .prepare(
+          `SELECT COALESCE(${reqEffectiveModelExpr}, '__unrecorded__') AS modelKey,
+                  step_type,
+                  COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
+                  COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
+                  COALESCE(SUM(output_tokens), 0) AS sumOutput
+           FROM step_ledger
+           WHERE ${whereSql}
+           GROUP BY modelKey, step_type`
+        )
+        .all(...params);
+
+      for (const cr of costRows) {
+        const mKey = String(cr.modelKey || '');
+        const uIn = Number(cr.sumUncachedIn || 0);
+        const cRead = Number(cr.sumCacheRead || 0);
+        const out = Number(cr.sumOutput || 0);
+        if (uIn === 0 && cRead === 0 && out === 0) continue;
+        if (!mKey || mKey === '__unrecorded__') {
+          hasUnpriced = true;
+        } else {
+          estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+        }
       }
+
+      const stepUIn = Number(aggRow?.sumUncachedIn || 0);
+      const stepCRead = Number(aggRow?.sumCacheRead || 0);
+      totalCount += Number(aggRow?.totalCount || 0);
+      errorCount += Number(aggRow?.errorCount || 0);
+      uncachedInput += stepUIn;
+      cacheRead += stepCRead;
+      stepTotalInput += stepUIn + stepCRead;
+      totalOutput += Number(aggRow?.sumOutput || 0);
+      speedOutSum += Number(aggRow?.speedOutSum || 0);
+      speedDurMsSum += Number(aggRow?.speedDurMsSum || 0);
     }
 
-    const totalCount = Number(aggRow?.totalCount || 0);
-    const errorCount = Number(aggRow?.errorCount || 0);
+    if (includeAuditRows) {
+      const auditAggRow = db
+        .prepare(
+          `SELECT COUNT(*) AS totalCount,
+                  SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errorCount,
+                  COALESCE(SUM(input_tokens), 0) AS sumIn,
+                  COALESCE(SUM(output_tokens), 0) AS sumOut,
+                  COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS speedOutSum,
+                  COALESCE(SUM(CASE WHEN duration_ms IS NOT NULL AND duration_ms >= 500 AND output_tokens > 0 THEN duration_ms ELSE 0 END), 0) AS speedDurMsSum
+           FROM safety_audit_ledger
+           WHERE ${auditWhereSql}`
+        )
+        .get(...auditParams);
+
+      const auditCostRows = db
+        .prepare(
+          `SELECT stage,
+                  underlying_model,
+                  COALESCE(SUM(input_tokens), 0) AS sumIn,
+                  COALESCE(SUM(output_tokens), 0) AS sumOut
+           FROM safety_audit_ledger
+           WHERE ${auditWhereSql}
+           GROUP BY stage, underlying_model`
+        )
+        .all(...auditParams);
+
+      for (const acr of auditCostRows) {
+        const aIn = Number(acr.sumIn || 0);
+        const aOut = Number(acr.sumOut || 0);
+        if (aIn === 0 && aOut === 0) continue;
+        estimatedCostUsd += estimateSafetyAuditCostUsd(acr.stage, acr.underlying_model, aIn, aOut);
+      }
+
+      totalCount += Number(auditAggRow?.totalCount || 0);
+      errorCount += Number(auditAggRow?.errorCount || 0);
+      uncachedInput += Number(auditAggRow?.sumIn || 0);
+      totalOutput += Number(auditAggRow?.sumOut || 0);
+      speedOutSum += Number(auditAggRow?.speedOutSum || 0);
+      speedDurMsSum += Number(auditAggRow?.speedDurMsSum || 0);
+    }
+
     const okCount = Math.max(0, totalCount - errorCount);
-    const uncachedInput = Number(aggRow?.sumUncachedIn || 0);
-    const cacheRead = Number(aggRow?.sumCacheRead || 0);
     const totalInput = uncachedInput + cacheRead;
-    const totalOutput = Number(aggRow?.sumOutput || 0);
-    const avgCacheHitPct = totalInput > 0 ? Math.round((cacheRead / totalInput) * 100) : null;
-    const speedOutSum = Number(aggRow?.speedOutSum || 0);
-    const speedDurMsSum = Number(aggRow?.speedDurMsSum || 0);
+    const avgCacheHitPct = stepTotalInput > 0 ? Math.round((cacheRead / stepTotalInput) * 100) : null;
     const avgTokPerSec =
       speedDurMsSum > 0 && speedOutSum > 0
         ? Number((speedOutSum / (speedDurMsSum / 1000)).toFixed(1))
         : null;
 
     // 4. Paginated per-request rows
-    const pageRows = db
-      .prepare(
-        `SELECT conv_id, step_index, step_type, created_at_ms, model,
-                ${upstreamSelect}, ${requestedLabelSelect},
-                input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
-                duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}, ${thinkingSelect}
-         FROM step_ledger
-         WHERE ${whereSql}
-         ORDER BY created_at_ms DESC, step_index DESC
-         LIMIT ? OFFSET ?`
-      )
-      .all(...params, limit, offset);
-
-    const items = pageRows.map((r) => {
+    const mapStepRow = (r) => {
       const rawModel = typeof r.model === 'string' && r.model.trim() ? r.model.trim() : '';
       const rawUpstream =
         typeof r.upstream_model === 'string' && r.upstream_model.trim() ? r.upstream_model.trim() : '';
@@ -991,7 +1194,143 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         errorText: errText,
         toolCallsCount: Number(r.tool_calls_count || 0),
       };
-    });
+    };
+
+    const mapAuditRow = (r) => {
+      const stage = Number(r.audit_stage ?? r.stage ?? 2);
+      const underlyingModel = String(r.upstream_model ?? r.underlying_model ?? '').trim();
+      const monitorName = String(r.model ?? r.monitor_name ?? '').trim();
+      const uIn = Math.max(0, Number(r.input_tokens || 0));
+      const out = Math.max(0, Number(r.output_tokens || 0));
+      const inputChars = Math.max(0, Number(r.audit_input_chars ?? r.input_chars ?? 0));
+      const outputChars = Math.max(0, Number(r.audit_output_chars ?? r.output_chars ?? 0));
+      const rawDur = Number(r.duration_ms);
+      const durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Math.trunc(rawDur) : null;
+      const rawTtft = Number(r.ttft_ms);
+      const ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Math.trunc(rawTtft) : null;
+      const tokPerSec =
+        durationMs && durationMs >= 500 && out > 0
+          ? Number((out / (durationMs / 1000)).toFixed(1))
+          : null;
+      const rawStatus = String(r.status || 'ok').toLowerCase();
+      const triggered = Boolean(Number(r.audit_triggered ?? r.triggered ?? 0));
+      const reason = typeof (r.audit_reason ?? r.reason) === 'string' ? String(r.audit_reason ?? r.reason).trim() : '';
+      const errText = typeof r.error_text === 'string' ? r.error_text.trim() : '';
+
+      let rowStatus = 'ok';
+      let statusLabel = '放行';
+      if (rawStatus === 'rate_limited' || /(?:^|\b)429(?:\b|$)|resource_exhausted/i.test(errText)) {
+        rowStatus = 'error';
+        statusLabel = '429 限流';
+      } else if (rawStatus !== 'ok') {
+        rowStatus = 'error';
+        statusLabel = '失败';
+      } else if (triggered) {
+        statusLabel = stage === 3 ? '拦截' : '升级复审';
+      }
+
+      const costUsd =
+        uIn === 0 && out === 0
+          ? 0
+          : estimateSafetyAuditCostUsd(stage, underlyingModel, uIn, out);
+      const convMeta = convTitleMap && r.conv_id ? convTitleMap.get(String(r.conv_id)) : null;
+
+      return {
+        convId: String(r.conv_id || ''),
+        convTitle: convMeta?.title || '',
+        convWorkspace: convMeta?.workspace || '',
+        stepIndex: 0,
+        createdAtMs: Number(r.created_at_ms || 0),
+        model: SAFETY_AUDIT_MODEL_ID,
+        isSafetyAudit: true,
+        isEstimated: true,
+        auditStage: stage,
+        auditMonitor: monitorName,
+        auditInputChars: inputChars,
+        auditOutputChars: outputChars,
+        auditTriggered: triggered,
+        auditReason: reason,
+        upstreamModel: underlyingModel || null,
+        requestedModel: monitorName || null,
+        requestedModelLabel: null,
+        uncachedInput: uIn,
+        cacheRead: 0,
+        totalInput: uIn,
+        output: out,
+        thinkingTokens: null,
+        visibleOutput: null,
+        thinkingPct: null,
+        cacheHitPct: null,
+        cacheDropReason: null,
+        estimatedCostUsd: costUsd,
+        ttftMs,
+        durationMs,
+        tokPerSec,
+        status: rowStatus,
+        statusLabel,
+        errorText: errText || reason,
+        toolCallsCount: 0,
+      };
+    };
+
+    let items = [];
+    if (includeStepRows && !includeAuditRows) {
+      const pageRows = db
+        .prepare(
+          `SELECT conv_id, step_index, step_type, created_at_ms, model,
+                  ${upstreamSelect}, ${requestedLabelSelect},
+                  input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
+                  duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}, ${thinkingSelect}
+           FROM step_ledger
+           WHERE ${whereSql}
+           ORDER BY created_at_ms DESC, step_index DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, limit, offset);
+      items = pageRows.map(mapStepRow);
+    } else if (!includeStepRows && includeAuditRows) {
+      const auditPageRows = db
+        .prepare(
+          `SELECT conv_id, created_at_ms, stage, monitor_name, underlying_model,
+                  input_chars, output_chars, input_tokens, output_tokens,
+                  ttft_ms, duration_ms, triggered, status, reason, error_text
+           FROM safety_audit_ledger
+           WHERE ${auditWhereSql}
+           ORDER BY created_at_ms DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...auditParams, limit, offset);
+      items = auditPageRows.map(mapAuditRow);
+    } else if (includeStepRows && includeAuditRows) {
+      const unionRows = db
+        .prepare(
+          `SELECT * FROM (
+             SELECT 'step' AS row_kind,
+                    conv_id, step_index, step_type, created_at_ms, model,
+                    ${upstreamSelect}, ${requestedLabelSelect},
+                    input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
+                    duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}, ${thinkingSelect},
+                    NULL AS audit_stage, 0 AS audit_input_chars, 0 AS audit_output_chars,
+                    0 AS audit_triggered, NULL AS audit_reason
+             FROM step_ledger
+             WHERE ${whereSql}
+             UNION ALL
+             SELECT 'audit' AS row_kind,
+                    conv_id, 0 AS step_index, 'SAFETY_AUDIT' AS step_type, created_at_ms,
+                    monitor_name AS model, underlying_model AS upstream_model, NULL AS requested_model_label,
+                    input_tokens, 0 AS cache_read_tokens, output_tokens, 0 AS tool_calls_count,
+                    duration_ms, status, error_text, ttft_ms, NULL AS thinking_tokens,
+                    stage AS audit_stage, input_chars AS audit_input_chars, output_chars AS audit_output_chars,
+                    triggered AS audit_triggered, reason AS audit_reason
+             FROM safety_audit_ledger
+             WHERE ${auditWhereSql}
+           )
+           ORDER BY created_at_ms DESC, step_index DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, ...auditParams, limit, offset);
+      items = unionRows.map((r) => (r.row_kind === 'audit' ? mapAuditRow(r) : mapStepRow(r)));
+    }
 
     // Annotate sharp cache drops relative to the immediately preceding same-conversation turn on this page
     for (let i = 0; i < items.length; i += 1) {
@@ -1189,68 +1528,143 @@ export function queryUsageHeatmap(cacheDbPath, opts = {}) {
           totalTokens: Number(r.totalTokens || 0),
         }));
 
-      const whereParts = [`step_type = 'PLANNER_RESPONSE'`, `created_at_ms >= ?`];
-      const params = [gridStartMs];
-      if (modelFilter) {
-        if (modelFilter === '__unrecorded__') {
-          whereParts.push(`(${effectiveModelExpr} IS NULL)`);
-        } else {
-          whereParts.push(`COALESCE(${effectiveModelExpr}, '') = ?`);
-          params.push(modelFilter);
+      const hasSafetyAudit = dbHasSafetyAuditTable(db, cacheDbPath);
+      if (hasSafetyAudit) {
+        const auditModelRow = db
+          .prepare(
+            `SELECT COUNT(*) AS calls,
+                    COALESCE(SUM(input_tokens + output_tokens), 0) AS totalTokens
+             FROM safety_audit_ledger
+             WHERE created_at_ms >= ?`,
+          )
+          .get(gridStartMs);
+        const auditCalls = Number(auditModelRow?.calls || 0);
+        if (auditCalls > 0) {
+          models.push({
+            id: SAFETY_AUDIT_MODEL_ID,
+            calls: auditCalls,
+            totalTokens: Number(auditModelRow?.totalTokens || 0),
+          });
+          models.sort((a, b) => b.totalTokens - a.totalTokens);
         }
       }
-      const whereSql = whereParts.join(' AND ');
 
-      const rows = db
-        .prepare(
-          `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
-                  COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
-                  COUNT(*) AS calls,
-                  COALESCE(SUM(input_tokens), 0) AS uncachedInput,
-                  COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
-                  COALESCE(SUM(output_tokens), 0) AS output
-           FROM step_ledger
-           WHERE ${whereSql}
-           GROUP BY dayKey, modelKey`,
-        )
-        .all(...params);
+      if (modelFilter !== SAFETY_AUDIT_MODEL_ID) {
+        const whereParts = [`step_type = 'PLANNER_RESPONSE'`, `created_at_ms >= ?`];
+        const params = [gridStartMs];
+        if (modelFilter) {
+          if (modelFilter === '__unrecorded__') {
+            whereParts.push(`(${effectiveModelExpr} IS NULL)`);
+          } else {
+            whereParts.push(`COALESCE(${effectiveModelExpr}, '') = ?`);
+            params.push(modelFilter);
+          }
+        }
+        const whereSql = whereParts.join(' AND ');
 
-      const convRows = db
-        .prepare(
-          `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
-                  COUNT(DISTINCT conv_id) AS convCount
-           FROM step_ledger
-           WHERE ${whereSql}
-           GROUP BY dayKey`,
-        )
-        .all(...params);
+        const rows = db
+          .prepare(
+            `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                    COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                    COUNT(*) AS calls,
+                    COALESCE(SUM(input_tokens), 0) AS uncachedInput,
+                    COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
+                    COALESCE(SUM(output_tokens), 0) AS output
+             FROM step_ledger
+             WHERE ${whereSql}
+             GROUP BY dayKey, modelKey`,
+          )
+          .all(...params);
 
-      for (const cr of convRows) {
-        const rec = dayMap.get(String(cr.dayKey || ''));
-        if (rec) rec.convCount = Number(cr.convCount || 0);
+        const convRows = db
+          .prepare(
+            `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                    COUNT(DISTINCT conv_id) AS convCount
+             FROM step_ledger
+             WHERE ${whereSql}
+             GROUP BY dayKey`,
+          )
+          .all(...params);
+
+        for (const cr of convRows) {
+          const rec = dayMap.get(String(cr.dayKey || ''));
+          if (rec) rec.convCount = Number(cr.convCount || 0);
+        }
+
+        for (const r of rows) {
+          const rec = dayMap.get(String(r.dayKey || ''));
+          if (!rec) continue;
+          const mKey = String(r.modelKey || '__unrecorded__');
+          const uIn = Math.max(0, Number(r.uncachedInput || 0));
+          const cRead = Math.max(0, Number(r.cacheRead || 0));
+          const out = Math.max(0, Number(r.output || 0));
+          const calls = Math.max(0, Number(r.calls || 0));
+          const total = uIn + cRead + out;
+
+          rec.uncachedInput += uIn;
+          rec.cacheRead += cRead;
+          rec.output += out;
+          rec.totalTokens += total;
+          rec.calls += calls;
+          if (mKey === '__unrecorded__') {
+            rec.hasUnpriced = true;
+          } else if (total > 0) {
+            rec.estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+          }
+          rec._models.set(mKey, (rec._models.get(mKey) || 0) + total);
+        }
       }
 
-      for (const r of rows) {
-        const rec = dayMap.get(String(r.dayKey || ''));
-        if (!rec) continue;
-        const mKey = String(r.modelKey || '__unrecorded__');
-        const uIn = Math.max(0, Number(r.uncachedInput || 0));
-        const cRead = Math.max(0, Number(r.cacheRead || 0));
-        const out = Math.max(0, Number(r.output || 0));
-        const calls = Math.max(0, Number(r.calls || 0));
-        const total = uIn + cRead + out;
+      if (hasSafetyAudit && (!modelFilter || modelFilter === SAFETY_AUDIT_MODEL_ID)) {
+        const auditDayRows = db
+          .prepare(
+            `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                    stage,
+                    underlying_model,
+                    COUNT(*) AS calls,
+                    COALESCE(SUM(input_tokens), 0) AS inputTokens,
+                    COALESCE(SUM(output_tokens), 0) AS outputTokens
+             FROM safety_audit_ledger
+             WHERE created_at_ms >= ?
+             GROUP BY dayKey, stage, underlying_model`,
+          )
+          .all(gridStartMs);
 
-        rec.uncachedInput += uIn;
-        rec.cacheRead += cRead;
-        rec.output += out;
-        rec.totalTokens += total;
-        rec.calls += calls;
-        if (mKey === '__unrecorded__') {
-          rec.hasUnpriced = true;
-        } else if (total > 0) {
-          rec.estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+        for (const ar of auditDayRows) {
+          const rec = dayMap.get(String(ar.dayKey || ''));
+          if (!rec) continue;
+          const uIn = Math.max(0, Number(ar.inputTokens || 0));
+          const out = Math.max(0, Number(ar.outputTokens || 0));
+          const calls = Math.max(0, Number(ar.calls || 0));
+          const total = uIn + out;
+          rec.uncachedInput += uIn;
+          rec.output += out;
+          rec.totalTokens += total;
+          rec.calls += calls;
+          if (total > 0) {
+            rec.estimatedCostUsd += estimateSafetyAuditCostUsd(ar.stage, ar.underlying_model, uIn, out);
+          }
+          rec._models.set(
+            SAFETY_AUDIT_MODEL_ID,
+            (rec._models.get(SAFETY_AUDIT_MODEL_ID) || 0) + total,
+          );
         }
-        rec._models.set(mKey, (rec._models.get(mKey) || 0) + total);
+
+        if (modelFilter === SAFETY_AUDIT_MODEL_ID) {
+          const auditConvRows = db
+            .prepare(
+              `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                      COUNT(DISTINCT NULLIF(conv_id, '')) AS convCount
+               FROM safety_audit_ledger
+               WHERE created_at_ms >= ?
+               GROUP BY dayKey`,
+            )
+            .all(gridStartMs);
+          for (const acr of auditConvRows) {
+            const rec = dayMap.get(String(acr.dayKey || ''));
+            if (rec) rec.convCount = Number(acr.convCount || 0);
+          }
+        }
       }
     } catch {
       // Non-fatal SQLite read error; return zero-filled grid gracefully

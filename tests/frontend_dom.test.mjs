@@ -2596,3 +2596,86 @@ test('Other tab restores Global Rules selector, preset switching, help modal, an
   document.getElementById('promptHelpOkBtn').click();
   assert.equal(promptHelpModal.hidden, true);
 });
+
+test('createTokenUsage renders __safety_audit__ virtual model with shield icon, est badge, and stage breakdown', async (t) => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  const prevGlobals = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = document;
+  globalThis.window = {
+    sidecar: { fetch: async () => ({ ok: true, status: 200, async json() { return { ok: true }; } }) },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const { createTokenUsage } = await import(
+    pathToFileURL(path.join(FRONTEND_DIR, 'components', 'token_usage.js')).href
+  );
+  const comp = createTokenUsage({
+    apiFetch: async () => ({ ok: true, status: 200, async json() { return { ok: true }; } }),
+    t: (k) => k,
+  });
+
+  t.after(() => {
+    comp.destroy();
+    globalThis.document = prevGlobals.document;
+    globalThis.window = prevGlobals.window;
+  });
+
+  comp.update({
+    scope: 'global',
+    range: 'today',
+    totalTokens: 186900,
+    estimatedApiRefCostUsd: 0.45,
+    models: [
+      {
+        model: 'gemini-4-neon',
+        totalTokens: 100000,
+        estimatedCostUsd: 0.30,
+        uncachedInput: 10000,
+        cacheRead: 85000,
+        output: 5000,
+        cacheHitPct: 89,
+        sharePct: 53.5,
+      },
+      {
+        model: '__safety_audit__',
+        isSafetyAudit: true,
+        isEstimated: true,
+        totalTokens: 86900,
+        estimatedCostUsd: 0.15,
+        uncachedInput: 86000,
+        cacheRead: 0,
+        output: 900,
+        cacheHitPct: 0,
+        sharePct: 46.5,
+        auditMeta: {
+          calls: 5,
+          stage2Calls: 4,
+          stage2Tokens: 26500,
+          stage2Chars: 92750,
+          stage2CostUsd: 0.01,
+          stage3Calls: 1,
+          stage3Tokens: 60400,
+          stage3Chars: 211400,
+          stage3CostUsd: 0.14,
+          triggeredCalls: 1,
+          errorCalls: 1,
+          totalInputChars: 301000,
+          totalOutputChars: 3150,
+        },
+      },
+    ],
+  });
+
+  const auditItem = document.querySelector('#tokenModelsList .model-item.is-safety-audit');
+  assert.ok(auditItem, 'must render .model-item.is-safety-audit');
+  assert.ok(auditItem.querySelector('.model-shield-icon'), 'must render shield icon');
+  assert.ok(auditItem.querySelector('.model-audit-tag'), 'must render estimation badge');
+  assert.match(auditItem.querySelector('.model-item-tokens').textContent, /^~86,900$/);
+  const rows = [...auditItem.querySelectorAll('.model-detail-row')];
+  assert.equal(rows.length, 3);
+  assert.match(rows[0].textContent, /4 次/);
+  assert.match(rows[1].textContent, /1 次/);
+  assert.match(rows[2].textContent, /86,000 \/ 900/);
+});

@@ -74,15 +74,15 @@ export function buildHostComposerStyleCss(rawStyleId = 'default', options = {}) 
   const POPUP_ONLY = [
     'html [data-agy-composer-popup="1"][data-agy-composer-tone]',
     'html [data-agy-composer-popup="1"]',
-    'html [role="listbox"][aria-label*="Typeahead" i]',
-    'html [aria-label="Typeahead menu"]',
-    'html [role="listbox"][aria-label*="补全"]',
-    'html [data-testid="model-selector-panel"]',
-    'html [data-testid="permissions-selector-panel"]',
-    '.surface-composer [role="listbox"]',
-    '.surface-composer [role="menu"]',
-    '[data-agy-composer-wrap="1"] [role="listbox"]',
-    '[data-agy-composer-wrap="1"] [role="menu"]',
+    'html [role="listbox"][aria-label*="Typeahead" i]:not([data-agy-composer-popup="1"] *)',
+    'html [aria-label="Typeahead menu"]:not([data-agy-composer-popup="1"] *)',
+    'html [role="listbox"][aria-label*="补全"]:not([data-agy-composer-popup="1"] *)',
+    'html [data-testid="model-selector-panel"]:not([data-agy-composer-popup="1"] *)',
+    'html [data-testid="permissions-selector-panel"]:not([data-agy-composer-popup="1"] *)',
+    '.surface-composer [role="listbox"]:not([data-agy-composer-popup="1"] *)',
+    '.surface-composer [role="menu"]:not([data-agy-composer-popup="1"] *)',
+    '[data-agy-composer-wrap="1"] [role="listbox"]:not([data-agy-composer-popup="1"] *)',
+    '[data-agy-composer-wrap="1"] [role="menu"]:not([data-agy-composer-popup="1"] *)',
   ].join(', ');
   const CARD_AND_QUEUED = `${CARD_ONLY}, ${QUEUED_ONLY}`;
   const C = `${CARD_ONLY}, ${QUEUED_ONLY}, ${POPUP_ONLY}`;
@@ -1492,10 +1492,10 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
     ? `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (Lite Mode — zero backdrop-filter blur) */
 [role="dialog"],
 [role="alertdialog"],
-[role="menu"]:not([data-agy-composer-popup="1"]),
-[role="listbox"]:not([data-agy-composer-popup="1"]),
+[role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
+[role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]),
+[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-sonner-toast],
 .monaco-hover,
 .suggest-widget,
@@ -1510,10 +1510,10 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
     : `/* Translucent frosted-glass popups, dropdowns, dialogs, menus, hover widgets, and tooltips (matches Scheme 1 depth with 100% crisp text) */
 [role="dialog"],
 [role="alertdialog"],
-[role="menu"]:not([data-agy-composer-popup="1"]),
-[role="listbox"]:not([data-agy-composer-popup="1"]),
+[role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
+[role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]),
+[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-sonner-toast],
 .monaco-hover,
 .suggest-widget,
@@ -1839,7 +1839,7 @@ export function buildNativeWallpaperEngineScript() {
         IFRAME: 1, WEBVIEW: 1, PRE: 1, CODE: 1, TABLE: 1,
         BUTTON: 1, INPUT: 1, TEXTAREA: 1, SELECT: 1, A: 1
       };
-      var PROTECT_SEL = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper],[data-sonner-toast],.monaco-hover,.suggest-widget,.quick-input-widget,.context-view,.surface-composer,.surface-composer-card,.agy-user-bubble,pre,code,#agy-monitor-native-hud,#agy-monitor-native-hud-portal,#agy-monitor-cdp-hud,[data-testid*="browser-view"],[data-testid*="browser-pane"],[data-testid*="browser-overlay"],[data-testid*="webview"]';
+      var PROTECT_SEL = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper],[data-floating-ui-portal],[data-base-ui-portal],[data-agy-composer-popup="1"],[data-testid="model-selector-panel"],[data-testid="permissions-selector-panel"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="dropdown-menu-sub-content"],[data-sonner-toast],.monaco-hover,.suggest-widget,.quick-input-widget,.context-view,.surface-composer,.surface-composer-card,.agy-user-bubble,pre,code,#agy-monitor-native-hud,#agy-monitor-native-hud-portal,#agy-monitor-cdp-hud,[data-testid*="browser-view"],[data-testid*="browser-pane"],[data-testid*="browser-overlay"],[data-testid*="webview"]';
       var LANDMARK_SEL = 'header,nav,aside,main,footer,[role="main"],[role="navigation"],[role="complementary"],[role="banner"],[role="contentinfo"],.part,.pane-body,.editor-group-container,.tabs-and-actions-container,.breadcrumbs-control,.pointer-events-none,.sticky,[style*="sticky"]';
 
       function isEmbeddedBrowserContainer(node, rect) {
@@ -1874,6 +1874,19 @@ export function buildNativeWallpaperEngineScript() {
         var st = window.getComputedStyle(node);
         // Never strip real image/media/preview backgrounds (background-image: url(...))
         if (st.backgroundImage && st.backgroundImage.indexOf('url(') >= 0) return 0;
+        // Protect floating popovers/submenus (e.g. Usage / quota detail sub-panel) from transparentization
+        if (
+          (st.position === 'fixed' || st.position === 'absolute') &&
+          rect.width < vw * 0.72 &&
+          rect.height < vh * 0.88 &&
+          (parseInt(st.zIndex, 10) >= 20 ||
+            node.hasAttribute('data-side') ||
+            node.hasAttribute('data-align') ||
+            node.hasAttribute('data-state') ||
+            node.getAttribute('aria-modal') === 'true')
+        ) {
+          return 0;
+        }
         // Protect sticky headers from being turned transparent & auto-apply viewport-aligned wallpaper mask
         if (st.position === 'sticky') {
           var inSidebarNav = Boolean(node.closest && node.closest('[role="navigation"]'));
@@ -4339,9 +4352,18 @@ export function buildNativeHudRendererScript() {
       }
 
       var matchedPopups = [];
+      var resolveCanonicalPopup = function (el) {
+        if (!el || el.nodeType !== 1) return el;
+        var popperWrap = el.closest ? el.closest('[data-radix-popper-content-wrapper]') : null;
+        if (popperWrap && popperWrap.firstElementChild) {
+          return popperWrap.firstElementChild;
+        }
+        return el;
+      };
       var addPopup = function (el) {
-        if (isExcludedComposerPopup(el, card, wrap)) return;
-        if (matchedPopups.indexOf(el) < 0) matchedPopups.push(el);
+        var canonical = resolveCanonicalPopup(el);
+        if (isExcludedComposerPopup(canonical, card, wrap)) return;
+        if (matchedPopups.indexOf(canonical) < 0) matchedPopups.push(canonical);
       };
 
       // 1. Explicit composer menus & panels (slash/mention typeahead, model picker, permission picker)
@@ -4367,20 +4389,16 @@ export function buildNativeHudRendererScript() {
             if (!idList[ii]) continue;
             var target = document.getElementById(idList[ii]);
             if (!target) continue;
-            var popperWrap = target.closest ? target.closest('[data-radix-popper-content-wrapper]') : null;
-            if (popperWrap && popperWrap.firstElementChild) {
-              addPopup(popperWrap.firstElementChild);
-            } else {
-              addPopup(target);
-            }
+            addPopup(target);
           }
         }
       }
 
       // 3. Geometric anchor check for portal-rendered Radix menus / slash-command popovers sitting right above or below composer
       var cardRect = card && card.getBoundingClientRect ? card.getBoundingClientRect() : null;
+      var vw = window.innerWidth || 1280;
+      var vh = window.innerHeight || 900;
       if (cardRect && cardRect.width >= 120 && cardRect.height >= 24) {
-        var vh = window.innerHeight || 900;
         var nearComposer = function (r) {
           if (!r || r.width < 80 || r.height < 28 || r.height > vh * 0.85) return false;
           var horizOverlap = r.right >= cardRect.left - 36 && r.left <= cardRect.right + 36;
@@ -4415,7 +4433,6 @@ export function buildNativeHudRendererScript() {
             var lst = window.getComputedStyle ? window.getComputedStyle(ld) : null;
             if (!lst || (lst.position !== 'absolute' && lst.position !== 'fixed')) continue;
             if (ld.querySelector && ld.querySelector('button, [role="option"], [role="menuitem"], li')) {
-              // Prefer the outermost matching positioned overlay box, not an inner scroll child
               var hasMatchedAncestor = false;
               for (var mi2 = 0; mi2 < matchedPopups.length; mi2++) {
                 if (matchedPopups[mi2].contains && matchedPopups[mi2].contains(ld)) {
@@ -4427,6 +4444,122 @@ export function buildNativeHudRendererScript() {
             }
           }
         }
+      }
+
+      // 4. 2-pass cascading submenu discovery (catches nested popovers like Usage / 查看用量明细 & model tier submenus)
+      if (matchedPopups.length > 0) {
+        var isFloatingPopover = function (el) {
+          var cur = el;
+          for (var hop = 0; hop < 3 && cur && cur !== document.body && cur !== document.documentElement; hop++) {
+            if (
+              cur.hasAttribute('data-radix-popper-content-wrapper') ||
+              cur.hasAttribute('data-floating-ui-portal') ||
+              cur.hasAttribute('data-base-ui-portal') ||
+              cur.hasAttribute('data-side') ||
+              cur.hasAttribute('data-align')
+            ) {
+              return true;
+            }
+            var cst = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+            if (cst && (cst.position === 'fixed' || cst.position === 'absolute')) {
+              var zi = parseInt(cst.zIndex, 10);
+              if ((zi >= 10) || (cst.transform && cst.transform !== 'none') || cur.parentElement === document.body) {
+                return true;
+              }
+            }
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        var unwrapPortalSurface = function (el) {
+          var cur = resolveCanonicalPopup(el);
+          for (var hop = 0; hop < 3 && cur && cur.children && cur.children.length === 1; hop++) {
+            var ch = cur.firstElementChild;
+            if (!ch || ch.nodeType !== 1) break;
+            if (ch.hasAttribute('data-radix-popper-content-wrapper')) {
+              cur = ch.firstElementChild || ch;
+              continue;
+            }
+            var cr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+            var chr = ch.getBoundingClientRect ? ch.getBoundingClientRect() : null;
+            if (!cr || !chr || chr.width < 80 || chr.height < 28) break;
+            if (Math.abs(chr.width - cr.width) <= 4 && Math.abs(chr.height - cr.height) <= 4) {
+              var curSt = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+              var noBg = !curSt || curSt.backgroundColor === 'transparent' || curSt.backgroundColor === 'rgba(0, 0, 0, 0)';
+              var noBorder = !curSt || parseFloat(curSt.borderTopWidth || '0') === 0;
+              if (noBg && noBorder) {
+                cur = ch;
+                continue;
+              }
+            }
+            break;
+          }
+          return cur;
+        };
+
+        var cascadeCandidates = document.querySelectorAll(
+          '[role="listbox"], [role="menu"], [data-radix-popper-content-wrapper] > *, [data-floating-ui-portal] > *, [data-base-ui-portal] > *, [data-side], [data-state="open"], body > div'
+        );
+        for (var pass = 0; pass < 2; pass++) {
+          var prevLen = matchedPopups.length;
+          var anchorRects = [];
+          for (var ai = 0; ai < matchedPopups.length; ai++) {
+            var ar = matchedPopups[ai].getBoundingClientRect ? matchedPopups[ai].getBoundingClientRect() : null;
+            if (ar && ar.width >= 80 && ar.height >= 28) anchorRects.push({ el: matchedPopups[ai], r: ar });
+          }
+          if (anchorRects.length === 0) break;
+
+          for (var cci = 0; cci < cascadeCandidates.length; cci++) {
+            var rawCand = cascadeCandidates[cci];
+            if (!rawCand || rawCand.id === 'root' || rawCand.id === 'app') continue;
+            if (rawCand.closest && rawCand.closest('[role="dialog"], [role="alertdialog"], [data-sonner-toast]')) continue;
+            if (rawCand.querySelector && rawCand.querySelector('iframe, webview, #root, [role="navigation"]')) continue;
+            var cand = unwrapPortalSurface(rawCand);
+            if (isExcludedComposerPopup(cand, card, wrap)) continue;
+            if (matchedPopups.indexOf(cand) >= 0) continue;
+            var cr2 = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
+            if (!cr2 || cr2.width < 80 || cr2.width > Math.min(560, vw * 0.65) || cr2.height < 28 || cr2.height > vh * 0.88) continue;
+            if (!isFloatingPopover(cand)) continue;
+
+            var nearAnchor = false;
+            for (var aj = 0; aj < anchorRects.length; aj++) {
+              var aEl = anchorRects[aj].el;
+              var aR = anchorRects[aj].r;
+              if (aEl === cand || (aEl.contains && aEl.contains(cand)) || (cand.contains && cand.contains(aEl))) continue;
+              var vertMatch = cr2.bottom >= aR.top - 64 && cr2.top <= aR.bottom + 64;
+              if (!vertMatch) continue;
+              var adjRight = cr2.left >= aR.right - 28 && cr2.left <= aR.right + 56;
+              var adjLeft = cr2.right <= aR.left + 28 && cr2.right >= aR.left - 56;
+              var overlapX = cr2.right >= aR.left - 24 && cr2.left <= aR.right + 24;
+              if (adjRight || adjLeft || overlapX) {
+                nearAnchor = true;
+                break;
+              }
+            }
+            if (nearAnchor) addPopup(cand);
+          }
+          if (matchedPopups.length === prevLen) break;
+        }
+      }
+
+      // 5. Ancestor-descendant deduplication: never tag both an outer wrapper and an inner child (prevents double borders)
+      if (matchedPopups.length > 1) {
+        var dedupedPopups = [];
+        for (var di = 0; di < matchedPopups.length; di++) {
+          var nodeA = matchedPopups[di];
+          var containedByOther = false;
+          for (var dj = 0; dj < matchedPopups.length; dj++) {
+            if (di === dj) continue;
+            var nodeB = matchedPopups[dj];
+            if (nodeB && nodeB.contains && nodeB.contains(nodeA)) {
+              containedByOther = true;
+              break;
+            }
+          }
+          if (!containedByOther) dedupedPopups.push(nodeA);
+        }
+        matchedPopups = dedupedPopups;
       }
 
       // Sync data-agy-composer-popup attributes cleanly (remove stale tags first)
@@ -4443,8 +4576,13 @@ export function buildNativeHudRendererScript() {
         }
       }
       for (var mp = 0; mp < matchedPopups.length; mp++) {
-        matchedPopups[mp].setAttribute('data-agy-composer-popup', '1');
-        matchedPopups[mp].setAttribute('data-agy-composer-tone', tone);
+        var mpEl = matchedPopups[mp];
+        var mpLayer = mpEl.getAttribute('data-agy-mon-layer');
+        if (mpLayer === 'transparent' || mpLayer === 'sidebar') {
+          mpEl.removeAttribute('data-agy-mon-layer');
+        }
+        mpEl.setAttribute('data-agy-composer-popup', '1');
+        mpEl.setAttribute('data-agy-composer-tone', tone);
       }
     } catch (e) {}
   }

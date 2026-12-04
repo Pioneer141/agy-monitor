@@ -187,6 +187,18 @@ export function resolvePaths(overrides = {}) {
     ...(overrides.appDataDir && overrides.allowLiveCdp !== true
       ? { disableLiveCdp: true }
       : {}),
+    lsLogPath:
+      typeof overrides.lsLogPath === 'string'
+        ? overrides.lsLogPath.trim()
+        : typeof process.env.AGY_MONITOR_LS_LOG_PATH === 'string' && process.env.AGY_MONITOR_LS_LOG_PATH.trim()
+          ? process.env.AGY_MONITOR_LS_LOG_PATH.trim()
+          : overrides.appDataDir
+            ? ''
+            : process.platform === 'win32'
+              ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'logs', 'language_server.log')
+              : process.platform === 'darwin'
+                ? path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'logs', 'language_server.log')
+                : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'Antigravity', 'logs', 'language_server.log'),
     backdropLauncherVbs: path.join(pluginDataDir, 'launch_backdrop.vbs'),
     backdropLauncherCmd: path.join(pluginDataDir, '启动整机壁纸伴侣.cmd'),
     cdpLauncherVbs: path.join(pluginDataDir, 'launch_antigravity_cdp.vbs'),

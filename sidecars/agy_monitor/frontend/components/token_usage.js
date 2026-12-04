@@ -121,6 +121,12 @@ function createSvgIcon(kind) {
     svg.setAttribute("class", "model-spark-icon");
     path.setAttribute("d", "M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4 8 1.5Z");
     path.setAttribute("fill", "currentColor");
+  } else if (kind === "shield") {
+    svg.setAttribute("class", "model-shield-icon");
+    path.setAttribute("d", "M8 1.6 13.4 3.8v3.9c0 3.4-2.3 6.2-5.4 7.1-3.1-.9-5.4-3.7-5.4-7.1V3.8L8 1.6Z");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.35");
+    path.setAttribute("stroke-linejoin", "round");
   } else {
     svg.setAttribute("class", "model-chevron");
     path.setAttribute("d", "M6 4.2 9.8 8 6 11.8");
@@ -133,9 +139,10 @@ function createSvgIcon(kind) {
   return svg;
 }
 
-function createDetailRow({ label, pillText, pillClass, valueText }) {
+function createDetailRow({ label, pillText, pillClass, valueText, title }) {
   const row = document.createElement("div");
   row.className = "model-detail-row";
+  if (title) row.title = title;
 
   const labelGroup = document.createElement("span");
   labelGroup.className = "detail-label-group";
@@ -303,6 +310,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         m.output || 0,
         m.cacheHitPct ?? "",
         m.sharePct ?? "",
+        m.auditMeta
+          ? `${m.auditMeta.calls || 0},${m.auditMeta.stage2Calls || 0},${m.auditMeta.stage3Calls || 0},${m.auditMeta.stage2Tokens || 0},${m.auditMeta.stage3Tokens || 0}`
+          : "",
       ].join(":")),
     ].join("|");
     if (modelsSig === lastModelsSig && container.children?.length > 0) {
@@ -323,11 +333,14 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     models.forEach((m, modelIdx) => {
       const rawModelKey = String(m.model || m.name || "unknown");
       const isUnrecorded = rawModelKey === "__unrecorded__";
+      const isSafetyAudit = rawModelKey === "__safety_audit__" || Boolean(m.isSafetyAudit);
       const isUnpriced =
         Boolean(m.isUnpriced) || m.estimatedCostUsd === null || m.estimatedCostUsd === undefined;
       const displayName = isUnrecorded
         ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-        : rawModelKey;
+        : isSafetyAudit
+          ? tr("usage.safetyAuditModel", "安全审查")
+          : rawModelKey;
       const costText = isUnpriced
         ? tr("usage.unpricedRef", "未定价参考")
         : formatUsd(m.estimatedCostUsd);
@@ -351,7 +364,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
 
       const tierClass = modelIdx === 0 ? " is-primary" : modelIdx === 1 ? " is-secondary" : " is-tertiary";
       const item = document.createElement("div");
-      item.className = `model-item${tierClass}${isExpanded ? " is-expanded" : ""}`;
+      item.className = `model-item${tierClass}${isSafetyAudit ? " is-safety-audit" : ""}${isExpanded ? " is-expanded" : ""}`;
 
       const headerBtn = document.createElement("button");
       headerBtn.type = "button";
@@ -364,20 +377,35 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const nameWrap = document.createElement("div");
       nameWrap.className = "model-name-wrap";
       nameWrap.appendChild(createSvgIcon("chevron"));
-      nameWrap.appendChild(createSvgIcon("spark"));
+      nameWrap.appendChild(createSvgIcon(isSafetyAudit ? "shield" : "spark"));
 
       const nameSpan = document.createElement("span");
       nameSpan.className = "model-item-name";
-      nameSpan.title = displayName;
+      if (isSafetyAudit) {
+        const am = m.auditMeta || {};
+        const totalChars = Number(am.totalInputChars || 0) + Number(am.totalOutputChars || 0);
+        nameSpan.title = `${displayName} · 后台安全审查（Stage 2 flash-lite ${Number(am.stage2Calls || 0)} 次 / Stage 3 hydrogen ${Number(am.stage3Calls || 0)} 次；基于日志 ${totalChars.toLocaleString("en-US")} 字节 ÷ 3.5 估算）`;
+      } else {
+        nameSpan.title = displayName;
+      }
       nameSpan.textContent = displayName;
       nameWrap.appendChild(nameSpan);
+
+      if (isSafetyAudit) {
+        const auditBadge = document.createElement("span");
+        auditBadge.className = "model-audit-tag";
+        auditBadge.textContent = tr("usage.safetyAuditBadge", "估算");
+        nameWrap.appendChild(auditBadge);
+      }
 
       const metricsRight = document.createElement("div");
       metricsRight.className = "model-metrics-right";
 
       const tokensSpan = document.createElement("span");
       tokensSpan.className = "model-item-tokens";
-      tokensSpan.textContent = Math.round(modelTotal).toLocaleString("en-US");
+      tokensSpan.textContent = isSafetyAudit
+        ? `~${Math.round(modelTotal).toLocaleString("en-US")}`
+        : Math.round(modelTotal).toLocaleString("en-US");
 
       const costSpan = document.createElement("span");
       costSpan.className = "model-item-cost";
@@ -401,28 +429,71 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
 
       const details = document.createElement("div");
       details.className = "model-details";
-      details.appendChild(
-        createDetailRow({
-          label: tr("usage.cacheHit", "输入 (缓存命中)"),
-          pillText: `${hitPct}%`,
-          pillClass: "detail-rate-hit",
-          valueText: Math.round(cacheRead).toLocaleString("en-US"),
-        })
-      );
-      details.appendChild(
-        createDetailRow({
-          label: tr("usage.cacheMiss", "输入 (缓存未命中)"),
-          pillText: `${missPct}%`,
-          pillClass: "detail-rate-miss",
-          valueText: Math.round(uncachedInput).toLocaleString("en-US"),
-        })
-      );
-      details.appendChild(
-        createDetailRow({
-          label: tr("usage.output", "输出"),
-          valueText: Math.round(output).toLocaleString("en-US"),
-        })
-      );
+      if (isSafetyAudit) {
+        const am = m.auditMeta || {};
+        const s2Calls = Number(am.stage2Calls || 0);
+        const s2Tokens = Math.max(0, Number(am.stage2Tokens || 0));
+        const s2Chars = Math.max(0, Number(am.stage2Chars || 0));
+        const s2Cost = Number(am.stage2CostUsd || 0);
+        const s3Calls = Number(am.stage3Calls || 0);
+        const s3Tokens = Math.max(0, Number(am.stage3Tokens || 0));
+        const s3Chars = Math.max(0, Number(am.stage3Chars || 0));
+        const s3Cost = Number(am.stage3CostUsd || 0);
+        const inChars = Math.max(0, Number(am.totalInputChars || 0));
+        const outChars = Math.max(0, Number(am.totalOutputChars || 0));
+        const errCalls = Number(am.errorCalls || 0);
+
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.safetyAuditStage2", "Stage 2 初审 (flash-lite)"),
+            pillText: `${s2Calls} 次`,
+            pillClass: "detail-rate-audit",
+            valueText: `~${Math.round(s2Tokens).toLocaleString("en-US")}`,
+            title: `MODEL_TIER_FLASH_LITE · ${s2Chars.toLocaleString("en-US")} 字节 · 估算参考 ${formatRowCostUsd(s2Cost)}`,
+          })
+        );
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.safetyAuditStage3", "Stage 3 复审 (hydrogen)"),
+            pillText: `${s3Calls} 次`,
+            pillClass: s3Calls > 0 ? "detail-rate-miss" : "detail-rate-audit",
+            valueText: `~${Math.round(s3Tokens).toLocaleString("en-US")}`,
+            title: `gemini-4-hydrogen-sonar · ${s3Chars.toLocaleString("en-US")} 字节 · 估算参考 ${formatRowCostUsd(s3Cost)}`,
+          })
+        );
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.safetyAuditIo", "估算输入 / 输出"),
+            pillText: errCalls > 0 ? `异常 ${errCalls}` : tr("usage.safetyAuditBadge", "估算"),
+            pillClass: errCalls > 0 ? "detail-rate-miss" : "detail-rate-audit",
+            valueText: `${Math.round(uncachedInput).toLocaleString("en-US")} / ${Math.round(output).toLocaleString("en-US")}`,
+            title: `原始日志字节：输入 ${inChars.toLocaleString("en-US")} B / 输出 ${outChars.toLocaleString("en-US")} B（按 3.5 B/tok 估算）`,
+          })
+        );
+      } else {
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.cacheHit", "输入 (缓存命中)"),
+            pillText: `${hitPct}%`,
+            pillClass: "detail-rate-hit",
+            valueText: Math.round(cacheRead).toLocaleString("en-US"),
+          })
+        );
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.cacheMiss", "输入 (缓存未命中)"),
+            pillText: `${missPct}%`,
+            pillClass: "detail-rate-miss",
+            valueText: Math.round(uncachedInput).toLocaleString("en-US"),
+          })
+        );
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.output", "输出"),
+            valueText: Math.round(output).toLocaleString("en-US"),
+          })
+        );
+      }
 
       headerBtn.addEventListener("click", () => {
         hasUserToggled = true;
@@ -576,7 +647,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const label =
         id === "__unrecorded__"
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-          : id;
+          : id === "__safety_audit__"
+            ? `${tr("usage.safetyAuditModel", "安全审查")} (${tr("usage.safetyAuditBadge", "估算")})`
+            : id;
       opt.textContent = `${label} (${Number(m.calls || 0)})`;
       reqModelSelect.appendChild(opt);
     });
@@ -635,35 +708,64 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       tdTime.title = [timeInfo.full, convMeta, `#${row.stepIndex}`].filter(Boolean).join(" · ");
 
       // 2. model_id
+      const isSafetyAudit = row.model === "__safety_audit__" || Boolean(row.isSafetyAudit);
       const tdModel = document.createElement("td");
       tdModel.className = "col-model";
       const modelSpan = document.createElement("span");
-      modelSpan.className = "req-model-pill is-mono";
+      modelSpan.className = isSafetyAudit
+        ? "req-model-pill is-mono is-safety-audit"
+        : "req-model-pill is-mono";
       const modelDisplay =
         row.model === "__unrecorded__"
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-          : row.model || "—";
+          : isSafetyAudit
+            ? `${tr("usage.safetyAuditModel", "安全审查")} · S${row.auditStage || 2}`
+            : row.model || "—";
       modelSpan.textContent = modelDisplay;
-      const reqSource = row.requestedModelLabel || row.requestedModel || "";
-      modelSpan.title =
-        reqSource && reqSource !== modelDisplay
-          ? `${modelDisplay}（请求：${reqSource}）`
-          : modelDisplay;
+      if (isSafetyAudit) {
+        const parts = [
+          modelDisplay,
+          row.upstreamModel || "",
+          row.auditMonitor ? `(${row.auditMonitor})` : "",
+          row.auditReason ? `· ${row.auditReason}` : "",
+        ].filter(Boolean);
+        modelSpan.title = parts.join(" ");
+      } else {
+        const reqSource = row.requestedModelLabel || row.requestedModel || "";
+        modelSpan.title =
+          reqSource && reqSource !== modelDisplay
+            ? `${modelDisplay}（请求：${reqSource}）`
+            : modelDisplay;
+      }
       tdModel.appendChild(modelSpan);
 
       // 3. 输入 (总输入 = 缓存命中 + 未命中)
       const tdIn = document.createElement("td");
       tdIn.className = "col-num is-mono";
-      tdIn.textContent = row.totalInput > 0 ? row.totalInput.toLocaleString("en-US") : "0";
-      if (row.totalInput > 0) {
-        tdIn.title = `总输入 ${row.totalInput.toLocaleString("en-US")}（缓存命中 ${row.cacheRead.toLocaleString("en-US")} + 未命中 ${row.uncachedInput.toLocaleString("en-US")}）`;
+      if (isSafetyAudit) {
+        tdIn.textContent = row.totalInput > 0 ? `~${row.totalInput.toLocaleString("en-US")}` : "0";
+        const inChars = Number(row.auditInputChars || 0);
+        if (inChars > 0 || row.totalInput > 0) {
+          tdIn.title = `估算输入 ~${row.totalInput.toLocaleString("en-US")} tok（日志格式化轨迹 ${inChars.toLocaleString("en-US")} 字节 ÷ 3.5）`;
+        }
+      } else {
+        tdIn.textContent = row.totalInput > 0 ? row.totalInput.toLocaleString("en-US") : "0";
+        if (row.totalInput > 0) {
+          tdIn.title = `总输入 ${row.totalInput.toLocaleString("en-US")}（缓存命中 ${row.cacheRead.toLocaleString("en-US")} + 未命中 ${row.uncachedInput.toLocaleString("en-US")}）`;
+        }
       }
 
       // 4. 输出 (含精确思考/可见拆分)
       const tdOut = document.createElement("td");
       tdOut.className = "col-num is-mono";
       const outLabel = row.output > 0 ? row.output.toLocaleString("en-US") : "0";
-      if (typeof row.thinkingTokens === "number" && row.thinkingTokens > 0 && typeof row.thinkingPct === "number") {
+      if (isSafetyAudit) {
+        tdOut.textContent = row.output > 0 ? `~${outLabel}` : "0";
+        const outChars = Number(row.auditOutputChars || 0);
+        if (outChars > 0 || row.output > 0) {
+          tdOut.title = `估算输出 ~${outLabel} tok（审查返回 ${outChars.toLocaleString("en-US")} 字节 ÷ 3.5）`;
+        }
+      } else if (typeof row.thinkingTokens === "number" && row.thinkingTokens > 0 && typeof row.thinkingPct === "number") {
         tdOut.textContent = row.thinkingPct >= 20 ? `${outLabel} (思${row.thinkingPct}%)` : outLabel;
         const visOut =
           typeof row.visibleOutput === "number"
@@ -971,7 +1073,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const label =
         id === "__unrecorded__"
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-          : id;
+          : id === "__safety_audit__"
+            ? `${tr("usage.safetyAuditModel", "安全审查")} (${tr("usage.safetyAuditBadge", "估算")})`
+            : id;
       opt.textContent = `${label} (${formatCompactTokens(m.totalTokens || 0)})`;
       hmModelSelect.appendChild(opt);
     });
@@ -1074,7 +1178,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         const label =
           m.id === "__unrecorded__"
             ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-            : m.id;
+            : m.id === "__safety_audit__"
+              ? tr("usage.safetyAuditModel", "安全审查")
+              : m.id;
         pill.textContent = `${label} · ${formatCompactTokens(m.totalTokens)} (${m.sharePct}%)`;
         modelsWrap.appendChild(pill);
       });

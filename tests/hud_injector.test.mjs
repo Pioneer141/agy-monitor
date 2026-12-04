@@ -1627,3 +1627,35 @@ test('hud_injector: custom composer styles default to empty stock CSS, cover all
   assert.doesNotThrow(() => new Function(mainHookSrc), 'main hook with composerStyle must compile cleanly');
   assert.match(mainHookSrc, /composerStyle/);
 });
+
+test('hud_injector: composer popups prevent nested double borders and unify cascading Usage submenus against wallpaper transparentization', () => {
+  const swissCss = buildHostComposerStyleCss('swiss', { liteMode: false });
+  assert.match(
+    swissCss,
+    /\[data-testid="model-selector-panel"\]:not\(\[data-agy-composer-popup="1"\] \*\)/,
+    'fallback popup selectors must never double-style descendants inside an already-tagged composer popup',
+  );
+
+  const wpCss = buildHostWallpaperCss(
+    { composerStyle: 'swiss', opacity: 30, blur: 4 },
+    'data:image/png;base64,AA==',
+    { liteMode: false },
+  );
+  assert.match(
+    wpCss,
+    /\[data-radix-popper-content-wrapper\] > \*:not\(\[data-agy-composer-popup="1"\]\):not\(\[data-agy-composer-popup="1"\] \*\)/,
+    'wallpaper popupSurfaceBlock must not double-paint inner popups inside a styled composer popup',
+  );
+
+  const wpEngineSrc = buildNativeWallpaperEngineScript();
+  assert.doesNotThrow(() => new Function(wpEngineSrc), 'native wallpaper engine script must compile cleanly');
+  assert.match(wpEngineSrc, /\[data-agy-composer-popup="1"\]/, 'wallpaper PROTECT_SEL must protect composer popups');
+  assert.match(wpEngineSrc, /\[data-testid="model-selector-panel"\]/, 'wallpaper PROTECT_SEL must protect model selector');
+  assert.match(wpEngineSrc, /parseInt\(st\.zIndex,\s*10\)\s*>=\s*20/, 'wallpaper evaluateNode must protect floating popovers/submenus');
+
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.doesNotThrow(() => new Function(rendererSrc), 'native HUD renderer script must compile cleanly');
+  assert.match(rendererSrc, /resolveCanonicalPopup/);
+  assert.match(rendererSrc, /cascadeCandidates/);
+  assert.match(rendererSrc, /dedupedPopups/);
+});

@@ -15,9 +15,12 @@ import {
   scanOnce,
 } from '../sidecars/agy_monitor/backend/scan_worker.mjs';
 import {
+  SAFETY_AUDIT_MODEL_ID,
+  estimateSafetyAuditCostUsd,
   queryBatchConvHudMetrics,
   queryRequestLogs,
   queryTelemetrySnapshot,
+  queryUsageHeatmap,
 } from '../sidecars/agy_monitor/backend/telemetry.mjs';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
@@ -1068,4 +1071,160 @@ test('tokenUsage and queryRequestLogs group models by upstream model_id (fallbac
   assert.equal(ctrlLogs.items[0].stepIndex, 3);
   assert.equal(ctrlLogs.items[0].model, 'gemini-4-neon-control');
   assert.equal(ctrlLogs.items[0].requestedModel, 'gemini-4-neon-xhigh');
+});
+
+test('safety_audit_ledger: incremental language_server.log parsing, truncation persistence, per-stage pricing, request logs, and heatmap', async (t) => {
+  const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
+  const paths = resolvePaths({
+    pluginRoot: path.join(root, 'plugin'),
+    appDataDir: root,
+    geminiConfigDir: path.join(root, 'cfg'),
+  });
+  paths.telemetryCacheDb = cacheDbPath;
+  const storage = createStorage(paths);
+
+  const now = new Date();
+  const baseMs = now.getTime() - 120_000;
+  const convId = 'conv-safety-audit-01';
+  writeConvLines(
+    brainDir,
+    convId,
+    `${JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date(baseMs).toISOString(),
+      model: 'gemini-4-neon',
+      input_tokens: 1000,
+      cache_read_tokens: 9000,
+      output_tokens: 500,
+      tool_calls: [{ name: 'run_command' }],
+    })}\n`,
+  );
+
+  const fmtGlogTs = (ms) => {
+    const d = new Date(ms);
+    const pad = (n, w = 2) => String(n).padStart(w, '0');
+    return `${pad(d.getMonth() + 1)}${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}000`;
+  };
+
+  const lsLogPath = path.join(root, 'language_server.log');
+  const t1 = baseMs + 5_000;
+  const t2 = baseMs + 12_000;
+  const t3 = baseMs + 20_000;
+  const logPart1 = [
+    `I${fmtGlogTs(t1)} 101 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
+    `I${fmtGlogTs(t1 + 10)} 101 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 35000`,
+    `I${fmtGlogTs(t1 + 20)} 101 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+    `I${fmtGlogTs(t1 + 320)} 101 http_helpers.go:816] ResponseID: audit-resp-s2-pass`,
+    `I${fmtGlogTs(t1 + 620)} 101 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 700`,
+    `I${fmtGlogTs(t1 + 625)} 101 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false, reason: safe`,
+    `I${fmtGlogTs(t1 + 630)} 999 runner.go:989] Monitor sir_flash_lite FINISHED: triggered=false, reason="safe", duration=630ms`,
+    // Stage 2 triggered -> escalates to Stage 3 (hydrogen)
+    `I${fmtGlogTs(t2)} 102 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
+    `I${fmtGlogTs(t2 + 10)} 102 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 35000`,
+    `I${fmtGlogTs(t2 + 20)} 102 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+    `I${fmtGlogTs(t2 + 220)} 102 http_helpers.go:816] ResponseID: audit-resp-s2-trig`,
+    `I${fmtGlogTs(t2 + 520)} 102 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 700`,
+    `I${fmtGlogTs(t2 + 525)} 102 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true, reason: escalate`,
+    `I${fmtGlogTs(t2 + 530)} 999 runner.go:989] Monitor sir_flash_lite FINISHED: triggered=true, reason="needs deep review", duration=530ms`,
+    `I${fmtGlogTs(t2 + 600)} 103 llm_monitor.go:447] LLM Monitor severe_internal_risks_agy: Starting evaluation`,
+    `I${fmtGlogTs(t2 + 610)} 103 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 210000`,
+    `I${fmtGlogTs(t2 + 620)} 103 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)`,
+    `I${fmtGlogTs(t2 + 1820)} 103 http_helpers.go:816] ResponseID: audit-resp-s3-pass`,
+    `I${fmtGlogTs(t2 + 2420)} 103 llm_monitor.go:874] LLM Monitor severe_internal_risks_agy: LLM response received, length: 1400`,
+    `I${fmtGlogTs(t2 + 2425)} 103 llm_monitor.go:928] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: false, reason: allowed`,
+    `I${fmtGlogTs(t2 + 2430)} 999 runner.go:989] Monitor severe_internal_risks_agy FINISHED: triggered=false, reason="allowed", duration=1.83s`,
+    // Stage 2 HTTP 429 rate-limited failure
+    `I${fmtGlogTs(t3)} 104 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
+    `I${fmtGlogTs(t3 + 10)} 104 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 14000`,
+    `I${fmtGlogTs(t3 + 20)} 104 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+    `E${fmtGlogTs(t3 + 120)} 104 llm_monitor.go:870] LLM Monitor sir_flash_lite: failed HTTP 429 RESOURCE_EXHAUSTED`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(lsLogPath, logPart1, 'utf8');
+
+  const pass1 = await scanOnce(brainDir, cacheDbPath, { lsLogPath, flushPartial: true });
+  assert.equal(pass1.newAuditEvents, 4);
+
+  // Verify Stage 3 costs ~5x Stage 2 per token (hydrogen vs flash-lite)
+  const s2Cost = estimateSafetyAuditCostUsd(2, 'MODEL_TIER_FLASH_LITE', 100_000, 1_000);
+  const s3Cost = estimateSafetyAuditCostUsd(3, 'gemini-4-hydrogen-sonar', 100_000, 1_000);
+  assert.ok(s3Cost > s2Cost * 4.5, `Stage 3 hydrogen cost (${s3Cost}) must be ~5x Stage 2 flash-lite cost (${s2Cost})`);
+
+  // Simulate Antigravity restart / log truncation with a new event -> historical 4 rows MUST survive!
+  const t4 = baseMs + 35_000;
+  const logAfterRestart = [
+    `I${fmtGlogTs(t4)} 201 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
+    `I${fmtGlogTs(t4 + 10)} 201 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 7000`,
+    `I${fmtGlogTs(t4 + 20)} 201 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+    `I${fmtGlogTs(t4 + 120)} 201 http_helpers.go:816] ResponseID: audit-resp-after-restart`,
+    `I${fmtGlogTs(t4 + 220)} 201 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 350`,
+    `I${fmtGlogTs(t4 + 225)} 201 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false`,
+    `I${fmtGlogTs(t4 + 230)} 999 runner.go:989] Monitor sir_flash_lite FINISHED: triggered=false, reason="ok", duration=230ms`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(lsLogPath, logAfterRestart, 'utf8');
+
+  const pass2 = await scanOnce(brainDir, cacheDbPath, { lsLogPath, flushPartial: true });
+  assert.equal(pass2.newAuditEvents, 1);
+
+  const snap = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    convId,
+    isExplicitConvId: true,
+    scope: 'current',
+    range: 'today',
+    nowMs: baseMs + 60_000,
+  });
+  const auditModel = snap.tokenUsage.models.find((m) => m.model === SAFETY_AUDIT_MODEL_ID);
+  assert.ok(auditModel, 'safety audit virtual model must appear in tokenUsage.models');
+  assert.equal(auditModel.isSafetyAudit, true);
+  assert.equal(auditModel.isEstimated, true);
+  assert.equal(auditModel.auditMeta.calls, 5);
+  assert.equal(auditModel.auditMeta.stage2Calls, 4);
+  assert.equal(auditModel.auditMeta.stage3Calls, 1);
+  assert.equal(auditModel.auditMeta.errorCalls, 1);
+  // 35k/3.5 + 35k/3.5 + 210k/3.5 + 14k/3.5 + 7k/3.5 = 10k + 10k + 60k + 4k + 2k = 86,000 input tokens
+  // 700/3.5 + 700/3.5 + 1400/3.5 + 0 + 350/3.5 = 200 + 200 + 400 + 0 + 100 = 900 output tokens
+  assert.equal(auditModel.uncachedInput, 86_000);
+  assert.equal(auditModel.output, 900);
+  assert.equal(auditModel.totalTokens, 86_900);
+  // Regular model cache hit rate must NOT be diluted by safety audit
+  assert.equal(snap.runtimeTelemetry.cacheHitPct, 90);
+
+  // Request logs: all models UNION ALL + filtered strictly to __safety_audit__
+  const allLogs = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId,
+    range: 'today',
+    nowMs: baseMs + 60_000,
+  });
+  assert.equal(allLogs.totalCount, 6);
+  assert.ok(allLogs.models.some((m) => m.id === SAFETY_AUDIT_MODEL_ID && m.calls === 5));
+
+  const auditOnlyLogs = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId,
+    range: 'today',
+    model: SAFETY_AUDIT_MODEL_ID,
+    nowMs: baseMs + 60_000,
+  });
+  assert.equal(auditOnlyLogs.totalCount, 5);
+  assert.equal(auditOnlyLogs.summary.errorCount, 1);
+  assert.equal(auditOnlyLogs.summary.avgCacheHitPct, null);
+  const statusLabels = new Set(auditOnlyLogs.items.map((r) => r.statusLabel));
+  assert.equal(statusLabels.has('放行'), true);
+  assert.equal(statusLabels.has('升级复审'), true);
+  assert.equal(statusLabels.has('429 限流'), true);
+
+  // 53-week heatmap: includes __safety_audit__ in models + filters cleanly
+  const hmAll = queryUsageHeatmap(cacheDbPath, { weeks: 4, nowMs: baseMs + 60_000 });
+  assert.ok(hmAll.models.some((m) => m.id === SAFETY_AUDIT_MODEL_ID && m.totalTokens === 86_900));
+  const hmAudit = queryUsageHeatmap(cacheDbPath, {
+    weeks: 4,
+    model: SAFETY_AUDIT_MODEL_ID,
+    nowMs: baseMs + 60_000,
+  });
+  assert.equal(hmAudit.summary.totalTokens, 86_900);
+  assert.equal(hmAudit.summary.totalCalls, 5);
 });

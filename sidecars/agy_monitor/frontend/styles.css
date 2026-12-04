@@ -1348,6 +1348,22 @@ body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .w
   flex-shrink: 0;
 }
 
+.model-shield-icon {
+  color: var(--accent-amber);
+  flex-shrink: 0;
+}
+
+.model-audit-tag {
+  font-size: 9.5px;
+  line-height: 1.4;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
 .model-item-name {
   font-size: 11.5px;
   font-weight: 500;
@@ -1388,6 +1404,10 @@ body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .w
   height: 100%;
   border-radius: 999px;
   background: var(--accent-blue);
+}
+
+.model-item.is-safety-audit .model-bar-fill {
+  background: var(--accent-amber);
 }
 
 .model-details {
@@ -1449,6 +1469,11 @@ body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .w
 .detail-rate-miss {
   background: var(--accent-amber-bg);
   color: var(--accent-amber);
+}
+
+.detail-rate-audit {
+  background: var(--bg-control);
+  color: var(--text-secondary);
 }
 
 .detail-value {
@@ -3639,6 +3664,11 @@ html[lang="en"] .prompt-selector-row {
   vertical-align: middle;
   color: var(--text-primary);
   font-size: 10.5px;
+}
+
+.req-model-pill.is-safety-audit {
+  color: var(--accent-amber);
+  font-weight: 500;
 }
 
 .req-hit-pill {
@@ -13070,6 +13100,15 @@ html.ui-minimal #panelGeneral .model-spark-icon {
   display: none !important;
 }
 
+html.ui-minimal #panelGeneral .model-shield-icon {
+  color: var(--accent-amber);
+}
+
+html.ui-minimal #panelGeneral .model-item.is-safety-audit .model-bar-fill {
+  background: var(--accent-amber) !important;
+  opacity: 0.85;
+}
+
 html.ui-minimal #panelGeneral .model-item-name {
   font-size: 12px;
   font-weight: 500;
@@ -13151,6 +13190,11 @@ html.ui-minimal #panelGeneral .detail-rate-hit {
 html.ui-minimal #panelGeneral .detail-rate-miss {
   background: var(--m-track);
   color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .detail-rate-audit {
+  background: var(--m-track);
+  color: var(--m-sub);
 }
 
 /* 全宽单行单色官方配额底栏 */

@@ -4310,6 +4310,7 @@ function spawnWorkerSupervisor(paths, { scanIntervalMs = 2000, onUpdated } = {})
         brainDir: paths.brainDir,
         conversationsDir: paths.conversationsDir,
         cacheDbPath: paths.cacheDbPath,
+        lsLogPath: typeof paths.lsLogPath === 'string' ? paths.lsLogPath : '',
         scanIntervalMs,
       },
     });
