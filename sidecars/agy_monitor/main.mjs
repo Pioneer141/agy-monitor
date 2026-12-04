@@ -118,8 +118,10 @@ import {
   createQuotaClient,
   inspectOfficialStatusLine,
   installOfficialStatusLineHook,
+  parseLsAddress,
   uninstallOfficialStatusLineHook,
 } from './backend/quota.mjs';
+import { buildCustomComposerStarterPrompt } from './backend/composer_styles.mjs';
 import { createAccountManager, ensureAccountTool } from './backend/accounts.mjs';
 import {
   applyPluginUpdate,
@@ -1185,6 +1187,7 @@ export function createMonitorHandlers({
   onUninstallPrepare = null,
   onUninstallExit = null,
   uninstallerFn = repairAndUninstallPlugin,
+  createEmptyConversationFn = null,
 } = {}) {
   const resolvedPaths = paths || resolvePaths();
   const store = storage || createStorage(resolvedPaths);
@@ -3195,6 +3198,11 @@ export function createMonitorHandlers({
         cdp: cdpStatus,
         nativeHud,
       },
+      composerSync: {
+        composerStyle: themes.composerStyle || 'default',
+        composerTweaks: themes.composerTweaks || null,
+        customComposerStyles: Array.isArray(themes.customComposerStyles) ? themes.customComposerStyles : [],
+      },
     };
   });
 
@@ -3464,7 +3472,7 @@ export function createMonitorHandlers({
       ]);
       const liteMode = Boolean(prefs.liteMode);
       const themesWithLite = { ...themes, liteMode };
-      await stageLiveWallpaperCss(resolvedPaths, themesWithLite, { liteMode }).catch(() => {});
+      await stageLiveHudAssets(resolvedPaths, themesWithLite, { liteMode }).catch(() => {});
 
       let backdropStatus = initialBdStatus;
       const wantRunning = Boolean(
@@ -3512,6 +3520,155 @@ export function createMonitorHandlers({
     } catch (err) {
       return errorResponse(ResponseCtor, mapStorageErrorStatus(err), err);
     }
+  });
+
+  register('POST', '/api/theme/composer/custom/save', async (data = {}) => {
+    try {
+      const activate = data.activate !== false;
+      const saved = await store.saveCustomComposerStyle(
+        {
+          id: data.id,
+          name: data.name,
+          description: data.description,
+          css: data.css,
+          lightCss: data.lightCss || '',
+          preview: data.preview,
+        },
+        {
+          activate,
+          composerTweaks: data.composerTweaks && typeof data.composerTweaks === 'object' ? data.composerTweaks : undefined,
+        },
+      );
+      const prefs = await store.getPrefs().catch(() => ({}));
+      const liteMode = Boolean(prefs?.liteMode);
+      const themesWithLite = { ...saved.themes, liteMode };
+      await stageLiveHudAssets(resolvedPaths, themesWithLite, { liteMode }).catch(() => {});
+      void cdp.sync(themesWithLite, { hostLanguage: prefs?.language, liteMode }).catch(() => {});
+      return { ok: true, style: saved.style, created: saved.created, themeState: saved.themes };
+    } catch (err) {
+      return errorResponse(ResponseCtor, mapStorageErrorStatus(err), err);
+    }
+  });
+
+  register('POST', '/api/theme/composer/custom/delete', async (data = {}) => {
+    const styleId = typeof data.styleId === 'string' ? data.styleId.trim() : '';
+    if (!styleId) {
+      return errorResponse(ResponseCtor, 400, 'styleId 不能为空');
+    }
+    try {
+      const res = await store.deleteCustomComposerStyle(styleId);
+      const prefs = await store.getPrefs().catch(() => ({}));
+      const liteMode = Boolean(prefs?.liteMode);
+      const themesWithLite = { ...res.themes, liteMode };
+      await stageLiveHudAssets(resolvedPaths, themesWithLite, { liteMode }).catch(() => {});
+      void cdp.sync(themesWithLite, { hostLanguage: prefs?.language, liteMode }).catch(() => {});
+      return { ok: true, id: res.id, themeState: res.themes };
+    } catch (err) {
+      return errorResponse(ResponseCtor, mapStorageErrorStatus(err), err);
+    }
+  });
+
+  register('POST', '/api/theme/composer/launch-custom', async (data = {}) => {
+    const lang = data.lang === 'en' ? 'en' : 'zh-CN';
+    const candidateSkillPaths = [
+      resolvedPaths?.pluginRoot
+        ? path.join(resolvedPaths.pluginRoot, 'skills', 'composer-style-creator', 'SKILL.md')
+        : '',
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'composer-style-creator', 'SKILL.md'),
+    ].filter(Boolean);
+    const skillPath = candidateSkillPaths.find((p) => fsSync.existsSync(p)) || candidateSkillPaths[0] || '';
+    const prompt = buildCustomComposerStarterPrompt({ skillPath, lang });
+    const title = lang === 'en' ? 'Custom Composer Style Studio' : '自定义输入框样式工坊';
+    const projectId =
+      (typeof data.projectId === 'string' && data.projectId.trim()) ||
+      sidecarBridge?.getConfig?.()?.projectId ||
+      process.env.ANTIGRAVITY_PROJECT_ID ||
+      '';
+
+    let conversationId = '';
+    let createReason = '';
+    try {
+      if (typeof createEmptyConversationFn === 'function') {
+        const res = await createEmptyConversationFn({
+          title,
+          tags: ['agy-composer-style'],
+          projectId,
+        });
+        conversationId = typeof res?.conversationId === 'string' ? res.conversationId.trim() : '';
+        createReason = typeof res?.reason === 'string' ? res.reason : '';
+      } else {
+        const lsAddr = parseLsAddress(process.env.ANTIGRAVITY_LS_ADDRESS || '');
+        const csrfToken = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+        if (lsAddr && csrfToken) {
+          const hostFmt = lsAddr.hostname.includes(':') ? `[${lsAddr.hostname}]` : lsAddr.hostname;
+          const url = `${lsAddr.protocol}://${hostFmt}:${lsAddr.port}/product.v1.ConversationService/CreateConversation`;
+          const bodyObj = {
+            title,
+            tags: ['agy-composer-style'],
+            ...(projectId ? { projectId } : {}),
+          };
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Connect-Protocol-Version': '1',
+              'x-antigravity-csrf-token': csrfToken,
+            },
+            body: JSON.stringify(bodyObj),
+            signal: AbortSignal.timeout(4500),
+          });
+          if (resp.ok) {
+            const parsed = await resp.json().catch(() => ({}));
+            conversationId = String(parsed?.conversation?.id || parsed?.id || '').trim();
+          } else {
+            createReason = `http_${resp.status}`;
+          }
+        } else {
+          createReason = 'missing_ls_env';
+        }
+      }
+    } catch (err) {
+      createReason = sanitizeErrorMessage(err, 'create_conversation_failed');
+    }
+
+    const draftId = crypto.randomUUID();
+    const draftPayload = {
+      id: draftId,
+      conversationId,
+      text: prompt,
+      createdAtMs: Date.now(),
+    };
+    const draftFile =
+      resolvedPaths?.pendingComposerDraftFile ||
+      (resolvedPaths?.pluginDataDir ? path.join(resolvedPaths.pluginDataDir, 'pending_composer_draft.json') : '');
+    if (draftFile) {
+      await atomicWriteJson(draftFile, draftPayload).catch(() => {});
+    }
+
+    const [themes, prefs, nativeHud] = await Promise.all([
+      store.getThemes().catch(() => null),
+      store.getPrefs().catch(() => ({})),
+      inspectNativeHudState(resolvedPaths).catch(() => null),
+    ]);
+    if (themes) {
+      const liteMode = Boolean(prefs?.liteMode);
+      const themesWithLite = { ...themes, liteMode };
+      void cdp.sync(themesWithLite, { hostLanguage: prefs?.language, liteMode }).catch(() => {});
+    }
+    const cdpStatus = themes ? cdp.getStatus(themes) : null;
+    const autoFillReady = Boolean(
+      nativeHud?.heartbeat?.alive || cdpStatus?.hudInjected || cdpStatus?.connected,
+    );
+    return {
+      ok: true,
+      created: Boolean(conversationId),
+      conversationId,
+      draftId,
+      prompt,
+      skillPath: skillPath.replace(/\\/g, '/'),
+      autoFillReady,
+      ...(createReason ? { createReason } : {}),
+    };
   });
 
   register('POST', '/api/theme/wallpaper/upload', async (data = {}) => {

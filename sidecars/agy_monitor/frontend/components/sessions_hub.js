@@ -610,7 +610,7 @@ export function createSessionsHub({
   function scrollCurrentSessionIntoViewIfChanged() {
     if (!activeConvId || activeConvId === lastScrolledConvId) return;
     lastScrolledConvId = activeConvId;
-    const lists = [activeListEl, unreadListEl, recentListEl, favoriteListEl];
+    const lists = [activeListEl, unreadListEl, favoriteListEl, recentListEl];
     const runScroll = () => {
       if (destroyed) return;
       for (const listEl of lists) {
@@ -712,6 +712,7 @@ export function createSessionsHub({
     const title = String(session.title || tr("sessions.untitled", "未命名对话"));
     const isFav = favoriteIds.includes(session.id);
 
+    row.classList.toggle("is-also-favorite", mode === "recent" && isFav);
     syncRowTimeAndStatus(row, session, mode);
 
     const refs = row._refs;
@@ -1264,8 +1265,10 @@ export function createSessionsHub({
       sessionsColLeftEl.classList.toggle("has-unread", unreadItems.length > 0);
     }
     if (sessionsColRightEl) {
+      const hasUniqueRecent = recentItems.some((s) => s && !favoriteIds.includes(s.id));
       sessionsColRightEl.classList.toggle("has-favorites", favoriteItems.length > 0);
       sessionsColRightEl.classList.toggle("has-recent", recentItems.length > 0);
+      sessionsColRightEl.classList.toggle("has-unique-recent", hasUniqueRecent);
     }
     activeListEl.classList.toggle("is-empty", activeItems.length === 0);
     unreadListEl.classList.toggle("is-empty", unreadItems.length === 0);

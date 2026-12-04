@@ -6,6 +6,12 @@
         "sidecars/agy_monitor/extensions/mcp_bridge.mjs"
       ]
     },
+    "composer_style_mcp": {
+      "command": "agy-node",
+      "args": [
+        "sidecars/agy_monitor/backend/composer_style_mcp.mjs"
+      ]
+    },
     "boost_mcp": {
       "command": "agy-node",
       "args": [

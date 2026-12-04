@@ -5,11 +5,21 @@ import { DEFAULT_BOOST_CONFIG, normalizeBoostConfig } from './boost_tools.mjs';
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig } from './proxy_manager.mjs';
 import { DEFAULT_GEMINI_NET_CONFIG, normalizeGeminiNetConfig } from './gemini_net_optimizer.mjs';
 import { DEFAULT_HOST_MEMORY_SLIM, normalizeHostMemorySlim } from './memory_manager.mjs';
+import {
+  BUILTIN_COMPOSER_STYLE_SET,
+  MAX_CUSTOM_COMPOSER_STYLES,
+  defaultComposerTweaks,
+  normalizeComposerTweaks,
+  normalizeCustomComposerStyle,
+  normalizeCustomComposerStyles,
+  resolveActiveComposerStyleId,
+} from './composer_styles.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
 export const VALID_WP_FITS = new Set(['cover', 'contain']);
 export const VALID_UI_STYLES = new Set(['minimal', 'classic']);
+export const VALID_COMPOSER_STYLES = BUILTIN_COMPOSER_STYLE_SET;
 
 const ALLOWED_IMAGE_MIMES = new Map([
   ['image/png', 'png'],
@@ -267,6 +277,9 @@ function defaultThemesState() {
     radius: 10,
     fit: 'cover',
     uiStyle: 'minimal',
+    composerStyle: 'default',
+    composerTweaks: defaultComposerTweaks(),
+    customComposerStyles: [],
   };
 }
 
@@ -842,6 +855,10 @@ export function createStorage(paths) {
         : base.hostThemeMode;
     const cdpPort = clampInt(safeRaw.cdpPort, 1024, 65535, base.cdpPort);
 
+    const customComposerStyles = normalizeCustomComposerStyles(safeRaw.customComposerStyles);
+    const composerTweaks = normalizeComposerTweaks(safeRaw.composerTweaks);
+    const composerStyle = resolveActiveComposerStyleId(safeRaw.composerStyle, customComposerStyles);
+
     return {
       version: 1,
       activePaletteId,
@@ -867,10 +884,15 @@ export function createStorage(paths) {
       radius: clampInt(safeRaw.radius, 4, 18, base.radius),
       fit: VALID_WP_FITS.has(safeRaw.fit) ? safeRaw.fit : base.fit,
       uiStyle: VALID_UI_STYLES.has(safeRaw.uiStyle) ? safeRaw.uiStyle : base.uiStyle,
+      composerStyle,
+      composerTweaks,
+      customComposerStyles,
     };
   }
 
   function serializeThemesForDisk(state) {
+    const customComposerStyles = normalizeCustomComposerStyles(state.customComposerStyles);
+    const composerTweaks = normalizeComposerTweaks(state.composerTweaks);
     return {
       version: 1,
       activePaletteId: state.activePaletteId,
@@ -896,6 +918,9 @@ export function createStorage(paths) {
       radius: state.radius,
       fit: state.fit,
       uiStyle: VALID_UI_STYLES.has(state.uiStyle) ? state.uiStyle : 'minimal',
+      composerStyle: resolveActiveComposerStyleId(state.composerStyle, customComposerStyles),
+      composerTweaks,
+      customComposerStyles,
     };
   }
 
@@ -1201,10 +1226,87 @@ export function createStorage(paths) {
           customWallpapers: Array.isArray(nextState?.customWallpapers)
             ? nextState.customWallpapers
             : current.customWallpapers,
+          customComposerStyles: Array.isArray(nextState?.customComposerStyles)
+            ? nextState.customComposerStyles
+            : current.customComposerStyles,
+          composerTweaks:
+            nextState?.composerTweaks && typeof nextState.composerTweaks === 'object'
+              ? normalizeComposerTweaks({ ...current.composerTweaks, ...nextState.composerTweaks })
+              : current.composerTweaks,
         };
         const normalized = normalizeThemes(merged);
         await atomicWriteJson(paths.themesFile, serializeThemesForDisk(normalized));
         return normalized;
+      });
+    },
+
+    async saveCustomComposerStyle(styleInput, { activate = true, composerTweaks = undefined } = {}) {
+      return enqueue('themes', async () => {
+        const { data } = await readJsonSafe(paths.themesFile, { throwOnIoError: true });
+        const current = normalizeThemes(data);
+        const nowMs = Date.now();
+        const incoming = styleInput && typeof styleInput === 'object' ? styleInput : {};
+        const reqId = typeof incoming.id === 'string' ? incoming.id.trim() : '';
+        if (reqId && BUILTIN_COMPOSER_STYLE_SET.has(reqId)) {
+          throw Object.assign(new Error('不能覆盖内置输入框样式，请使用自定义 ID'), {
+            code: 'BUILTIN_STYLE',
+          });
+        }
+        const clean = normalizeCustomComposerStyle(
+          { ...incoming, updatedAtMs: nowMs },
+          { strict: true, nowMs },
+        );
+        const existingIdx = current.customComposerStyles.findIndex((item) => item.id === clean.id);
+        const nextList = [...current.customComposerStyles];
+        if (existingIdx >= 0) {
+          clean.createdAtMs = current.customComposerStyles[existingIdx].createdAtMs || nowMs;
+          nextList[existingIdx] = clean;
+        } else {
+          if (nextList.length >= MAX_CUSTOM_COMPOSER_STYLES) {
+            throw Object.assign(
+              new Error(`最多保存 ${MAX_CUSTOM_COMPOSER_STYLES} 套自定义输入框样式，请先删除旧样式`),
+              { code: 'LIMIT_EXCEEDED' },
+            );
+          }
+          nextList.push(clean);
+        }
+        const nextTweaks =
+          composerTweaks && typeof composerTweaks === 'object'
+            ? normalizeComposerTweaks({ ...current.composerTweaks, ...composerTweaks })
+            : current.composerTweaks;
+        const next = normalizeThemes({
+          ...current,
+          customComposerStyles: nextList,
+          composerStyle: activate ? clean.id : current.composerStyle,
+          composerTweaks: nextTweaks,
+        });
+        await atomicWriteJson(paths.themesFile, serializeThemesForDisk(next));
+        return { style: clean, created: existingIdx < 0, themes: next };
+      });
+    },
+
+    async deleteCustomComposerStyle(styleId) {
+      return enqueue('themes', async () => {
+        const targetId = String(styleId ?? '').trim();
+        if (!targetId) {
+          throw Object.assign(new Error('样式 ID 不能为空'), { code: 'INVALID_ID' });
+        }
+        if (BUILTIN_COMPOSER_STYLE_SET.has(targetId)) {
+          throw Object.assign(new Error('内置输入框样式不可删除'), { code: 'BUILTIN_STYLE' });
+        }
+        const { data } = await readJsonSafe(paths.themesFile, { throwOnIoError: true });
+        const current = normalizeThemes(data);
+        const remaining = current.customComposerStyles.filter((item) => item.id !== targetId);
+        if (remaining.length === current.customComposerStyles.length) {
+          throw Object.assign(new Error('未找到对应的自定义输入框样式'), { code: 'NOT_FOUND' });
+        }
+        const next = normalizeThemes({
+          ...current,
+          customComposerStyles: remaining,
+          composerStyle: current.composerStyle === targetId ? 'default' : current.composerStyle,
+        });
+        await atomicWriteJson(paths.themesFile, serializeThemesForDisk(next));
+        return { deleted: true, id: targetId, themes: next };
       });
     },
 

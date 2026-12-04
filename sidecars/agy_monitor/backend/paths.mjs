@@ -171,6 +171,8 @@ export function resolvePaths(overrides = {}) {
     nativeHudGuideFile: path.join(pluginDataDir, 'native_hud_guide.txt'),
     nativeWallpaperCssFile: path.join(pluginDataDir, 'native_wallpaper.css'),
     nativeWallpaperEngineFile: path.join(pluginDataDir, 'native_wallpaper_engine.js'),
+    nativeComposerCssFile: path.join(pluginDataDir, 'native_composer_style.css'),
+    pendingComposerDraftFile: path.join(pluginDataDir, 'pending_composer_draft.json'),
     consoleViewportFile: path.join(pluginDataDir, 'console_viewport.json'),
     ...(typeof overrides.hostAsarPath === 'string'
       ? { hostAsarPath: overrides.hostAsarPath }
@@ -294,18 +296,28 @@ export async function atomicWriteJson(filePath, obj) {
   await atomicWriteText(filePath, serialized);
 }
 
+function toNormalizedEntrypointPath(urlOrPath) {
+  if (typeof urlOrPath !== 'string' || !urlOrPath.trim()) return '';
+  if (urlOrPath.startsWith('file://')) {
+    try {
+      return fileURLToPath(urlOrPath);
+    } catch {
+      return '';
+    }
+  }
+  return path.resolve(urlOrPath);
+}
+
 /**
  * Determine whether `argvPath` (typically `process.argv[1]`) points to the same
  * script as `moduleUrlOrPath` (`import.meta.url` or `__filename`), resolving
  * Windows NTFS Junctions, symlinks, and win32 drive-letter casing.
+ * Symmetric: either argument may be a `file://` URL or filesystem path.
  */
 export function isSameEntrypoint(argvPath, moduleUrlOrPath) {
-  if (typeof argvPath !== 'string' || !argvPath.trim()) return false;
-  if (typeof moduleUrlOrPath !== 'string' || !moduleUrlOrPath.trim()) return false;
-  const modulePath = moduleUrlOrPath.startsWith('file://')
-    ? fileURLToPath(moduleUrlOrPath)
-    : path.resolve(moduleUrlOrPath);
-  const candidatePath = path.resolve(argvPath);
+  const candidatePath = toNormalizedEntrypointPath(argvPath);
+  const modulePath = toNormalizedEntrypointPath(moduleUrlOrPath);
+  if (!candidatePath || !modulePath) return false;
   try {
     const resolvedArgv = realpathSync(candidatePath);
     const resolvedSelf = realpathSync(modulePath);

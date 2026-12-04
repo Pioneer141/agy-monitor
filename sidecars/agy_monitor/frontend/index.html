@@ -927,6 +927,65 @@
           </section>
             </div>
           </div>
+
+          <!-- 底部全宽模块：自定义原生输入框样式（原版默认 + 12 套风格实时切换） -->
+          <section class="theme-section theme-composer-style-section" id="composerStyleSection" aria-label="输入框样式" data-i18n-aria="theme.composerStyleAria">
+            <div class="theme-section-header">
+              <div class="theme-section-title-wrap">
+                <span class="theme-section-title" data-i18n="theme.composerStyleTitle">输入框样式</span>
+                <span class="theme-section-sub" id="composerStyleActiveBadge" data-i18n="theme.composerStyle.default">原版默认</span>
+                <span class="theme-section-sub composer-style-hint" data-i18n="theme.composerStyleSub">需启用原生持久或调试注入生效，默认保持原版输入框</span>
+              </div>
+              <div class="theme-section-actions">
+                <button class="theme-pill-btn" id="composerTweaksResetBtn" type="button" data-i18n="theme.composerTweaksReset" disabled>重置属性</button>
+                <button class="theme-pill-btn" id="composerStyleResetBtn" type="button" data-i18n="theme.composerStyleReset">还原原版</button>
+              </div>
+            </div>
+            <div class="composer-style-grid" id="composerStyleGrid" role="radiogroup" aria-label="输入框样式选项" data-i18n-aria="theme.composerStyleAria"></div>
+            <div class="composer-tweaks-panel" id="composerTweaksPanel">
+              <div class="composer-tweaks-head">
+                <span class="composer-tweaks-title" data-i18n="theme.composerTweaksTitle">属性微调</span>
+                <span class="composer-tweaks-hint" data-i18n="theme.composerTweaksHint">拉至最左或双击数值恢复「自动」（跟随当前样式）</span>
+              </div>
+              <div class="composer-tweaks-grid">
+                <label class="composer-tweak-item" for="composerTweakRadius">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.composerTweakRadius">圆角</span>
+                    <span class="composer-tweak-val" id="composerTweakRadiusVal" data-tweak-reset="radius">自动</span>
+                  </span>
+                  <input class="theme-slider" id="composerTweakRadius" type="range" min="-1" max="36" step="1" value="-1" />
+                </label>
+                <label class="composer-tweak-item" for="composerTweakBorder">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.composerTweakBorder">边框粗细</span>
+                    <span class="composer-tweak-val" id="composerTweakBorderVal" data-tweak-reset="borderWidth">自动</span>
+                  </span>
+                  <input class="theme-slider" id="composerTweakBorder" type="range" min="-1" max="4" step="1" value="-1" />
+                </label>
+                <label class="composer-tweak-item" for="composerTweakBlur">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.composerTweakBlur">毛玻璃模糊</span>
+                    <span class="composer-tweak-val" id="composerTweakBlurVal" data-tweak-reset="blur">自动</span>
+                  </span>
+                  <input class="theme-slider" id="composerTweakBlur" type="range" min="-1" max="40" step="1" value="-1" />
+                </label>
+                <label class="composer-tweak-item" for="composerTweakPadding">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.composerTweakPadding">内边距</span>
+                    <span class="composer-tweak-val" id="composerTweakPaddingVal" data-tweak-reset="padding">自动</span>
+                  </span>
+                  <input class="theme-slider" id="composerTweakPadding" type="range" min="-1" max="20" step="1" value="-1" />
+                </label>
+                <label class="composer-tweak-item" for="composerTweakShadow">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.composerTweakShadow">阴影强度</span>
+                    <span class="composer-tweak-val" id="composerTweakShadowVal" data-tweak-reset="shadow">自动</span>
+                  </span>
+                  <input class="theme-slider" id="composerTweakShadow" type="range" min="-1" max="100" step="1" value="-1" />
+                </label>
+              </div>
+            </div>
+          </section>
         </div>
 
         <!-- 账号面板：多账号 OAuth 授权 / 导入 / 额度监控 / 安全无感切换 -->
@@ -1389,6 +1448,69 @@
           </section>
           </div>
 
+          <!-- 全局默认提示词 / Rules 预设注入 -->
+          <section class="other-card other-prompt-card" id="otherPromptCard" aria-label="全局 Rules 预设" data-i18n-aria="prompt.label">
+            <div class="other-card-head">
+              <div class="other-card-title-group">
+                <span class="other-card-title" data-i18n="prompt.label">全局 Rules 预设</span>
+                <span class="other-card-sub" data-i18n="prompt.scopeNotice">非空预设将写入受控全局 rules/AGENTS.md（ALWAYS_ON，≤24KB），下一轮对话起生效。</span>
+              </div>
+            </div>
+
+            <div class="prompt-selector-row" aria-label="系统提示词配置">
+              <div class="prompt-row-controls">
+                <div class="prompt-selector" id="promptSelector">
+                  <button
+                    class="prompt-select-btn"
+                    id="promptSelectBtn"
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                  >
+                    <span class="prompt-active-info">
+                      <span class="prompt-dot" aria-hidden="true"></span>
+                      <span class="prompt-active-name" id="promptActiveName">官方原版</span>
+                    </span>
+                    <span class="prompt-active-meta">
+                      <span class="prompt-token-tag" id="promptActiveTokens">+0</span>
+                      <svg class="prompt-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4.2 6.2 8 10l3.8-3.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </span>
+                  </button>
+
+                  <div class="prompt-dropdown" id="promptDropdown" role="listbox" aria-label="系统提示词列表" hidden></div>
+                </div>
+
+                <button
+                  class="prompt-import-btn"
+                  id="promptImportBtn"
+                  type="button"
+                  title="导入 .md 文件新增规则预设"
+                  data-i18n-title="prompt.importTitle"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M9.5 2.3H4.6A1.5 1.5 0 0 0 3.1 3.8v8.4a1.5 1.5 0 0 0 1.5 1.5h6.8a1.5 1.5 0 0 0 1.5-1.5V5.7L9.5 2.3Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+                    <path d="M9.3 2.5v3.4h3.4M8 7.5v3.8M6.1 9.4h3.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span data-i18n="prompt.importBtn">导入 .md</span>
+                </button>
+                <button
+                  class="prompt-help-btn"
+                  id="promptHelpBtn"
+                  type="button"
+                  title="格式说明与安全提醒"
+                  aria-label="系统提示词导入说明与安全提醒"
+                  data-i18n-title="prompt.helpTitle"
+                  data-i18n-aria="prompt.helpTitle"
+                >?</button>
+                <input type="file" id="promptMdInput" accept=".md,.markdown,text/markdown" hidden />
+              </div>
+            </div>
+
+            <div class="inline-feedback" id="promptImportStatus" role="alert" hidden></div>
+          </section>
+
           <!-- 项目名片、实时版本日志（含更新/回退按钮）与 GitHub Star -->
           <section class="other-card other-about-card" id="otherAboutCard" aria-label="关于 AGY Console 与版本日志" data-i18n-aria="other.aboutAriaLabel">
             <div class="other-about-head">
@@ -1401,7 +1523,7 @@
                 <div class="other-about-brand-copy">
                   <div class="other-about-title-row">
                     <span class="other-about-name">AGY Console</span>
-                    <span class="other-about-ver" id="otherAboutVersion">v1.4.4</span>
+                    <span class="other-about-ver" id="otherAboutVersion">v1.4.5</span>
                     <span class="other-status-pill is-on" id="otherAboutStatusBadge" data-i18n="other.aboutLatest">已是最新</span>
                   </div>
                   <span class="other-about-tagline" data-i18n="other.aboutTagline">极简、低开销的 Antigravity 全能遥测、多账号、美化与性能增强控制台</span>
@@ -1805,6 +1927,44 @@
         </div>
         <div class="boost-detail-foot">
           <button class="theme-pill-btn is-primary" id="boostDetailToggleBtn" type="button">立即启用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗一：系统提示词导入说明与安全警告 -->
+    <div class="modal-overlay" id="promptHelpModal" hidden role="dialog" aria-modal="true" aria-labelledby="promptHelpTitle">
+      <div class="modal-backdrop" id="promptHelpBackdrop" data-modal-close></div>
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h3 class="modal-title" id="promptHelpTitle" data-i18n="promptModal.title">系统提示词导入说明（.md 格式与安全提醒）</h3>
+          <button class="modal-close-btn" id="promptHelpCloseBtn" type="button" data-modal-close aria-label="关闭" data-i18n-aria="common.close">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body" id="promptHelpBody">
+          <div class="modal-section">
+            <div class="modal-section-title" data-i18n="promptModal.formatTitle">格式要求</div>
+            <p class="modal-text" data-i18n="promptModal.formatDesc">
+              支持 .md 文件（不超过 24 KB），首行「# 名称」将自动作为预设名。
+            </p>
+          </div>
+          <div class="modal-section">
+            <div class="modal-section-title" data-i18n="promptModal.scopeTitle">生效方式</div>
+            <p class="modal-text" data-i18n="promptModal.scopeDesc">
+              切换后作为附加规则在下一轮对话生效，不会改动官方默认设置。
+            </p>
+          </div>
+          <div class="modal-alert-box">
+            <strong class="modal-alert-title" data-i18n="promptModal.securityTitle">安全提醒</strong>
+            <p class="modal-alert-text" data-i18n="promptModal.securityDesc">
+              请勿导入含伪造系统标签或第三方代理特征的文件，高危内容会被自动拦截。
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="modal-primary-btn" id="promptHelpOkBtn" type="button" data-modal-close data-i18n="common.gotIt">我知道了</button>
         </div>
       </div>
     </div>

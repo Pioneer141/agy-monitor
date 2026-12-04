@@ -238,12 +238,14 @@ test('SidecarServer E2E: X-Sidecar-Token auth, Follow Latest anti-hijack, legacy
     ANTIGRAVITY_SIDECAR_WEB_PORT: process.env.ANTIGRAVITY_SIDECAR_WEB_PORT,
     ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
     ANTIGRAVITY_CONVERSATION_ID: process.env.ANTIGRAVITY_CONVERSATION_ID,
+    AGY_DISABLE_BACKDROP_LAUNCH: process.env.AGY_DISABLE_BACKDROP_LAUNCH,
   };
   process.env.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:19999';
   process.env.ANTIGRAVITY_CSRF_TOKEN = 'test-csrf';
   process.env.ANTIGRAVITY_SIDECAR_WEB_PORT = String(port);
   process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = sidecarToken;
   process.env.ANTIGRAVITY_CONVERSATION_ID = 'conv-active';
+  process.env.AGY_DISABLE_BACKDROP_LAUNCH = '1';
 
   const handle = await startSidecarServer({
     pathsOverrides: {

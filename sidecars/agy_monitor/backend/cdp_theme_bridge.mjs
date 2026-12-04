@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { atomicWriteBuffer, atomicWriteJson, atomicWriteText } from './paths.mjs';
 import {
+  buildHostComposerStyleCss,
   buildHostWallpaperCss,
   buildNativeHudRendererScript,
   buildNativeWallpaperEngineScript,
@@ -498,6 +499,11 @@ function buildNormalizedHudPayload(
         : '#5b8cff',
     bubbleColor,
     hostBlendPct,
+    composerStyle: typeof themeVisual?.composerStyle === 'string' ? themeVisual.composerStyle : 'default',
+    ...(typeof themeVisual?.composerCss === 'string' ? { composerCss: themeVisual.composerCss } : {}),
+    ...(themeVisual?.composerDraft && typeof themeVisual.composerDraft === 'object'
+      ? { composerDraft: themeVisual.composerDraft }
+      : {}),
     liteMode: Boolean(themeVisual?.liteMode),
     display: disp,
   };
@@ -1271,9 +1277,36 @@ export function createCdpThemeBridge(
     const displayCfg = await readHudDisplayConfig();
     const { scriptSig } = getNativeHudScriptBundle();
     const guideMeta = await resolveGuideImageMeta();
+    let freshComposerDraft = null;
+    try {
+      const draftFile =
+        paths?.pendingComposerDraftFile ||
+        (paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'pending_composer_draft.json') : '');
+      if (draftFile && fs.existsSync(draftFile)) {
+        const rawDraft = JSON.parse(fs.readFileSync(draftFile, 'utf8'));
+        const createdAtMs = Number(rawDraft?.createdAtMs) || 0;
+        if (rawDraft?.id && rawDraft?.text && createdAtMs > 0 && Date.now() - createdAtMs <= 30000) {
+          freshComposerDraft = {
+            id: String(rawDraft.id),
+            conversationId: typeof rawDraft.conversationId === 'string' ? rawDraft.conversationId.trim() : '',
+            text: String(rawDraft.text),
+            createdAtMs,
+          };
+        }
+      }
+    } catch {
+      // Ignore transient draft read errors
+    }
     const themeVisual = {
       bubbleColor,
       hostBlendPct,
+      composerStyle: typeof latestThemes?.composerStyle === 'string' ? latestThemes.composerStyle : 'default',
+      composerCss: buildHostComposerStyleCss(latestThemes?.composerStyle, {
+        liteMode: latestLiteMode,
+        tweaks: latestThemes?.composerTweaks,
+        customStyles: latestThemes?.customComposerStyles,
+      }),
+      ...(freshComposerDraft ? { composerDraft: freshComposerDraft } : {}),
       liteMode: latestLiteMode,
     };
 

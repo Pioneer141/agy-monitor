@@ -7,16 +7,19 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 import {
+  buildHostComposerStyleCss,
   buildHostWallpaperCss,
   buildMainHookScript,
   buildNativeHudRendererScript,
   buildNativeWallpaperEngineScript,
   clearHudInjectorCaches,
+  COMPOSER_STYLE_IDS,
   computeAsarIntegrity,
   extractAsarFile,
   inspectNativeHudState,
   installNativeHud,
   NATIVE_HUD_VERSION,
+  normalizeComposerStyle,
   parseAsar,
   readDevToolsActivePort,
   readNativeHudHeartbeat,
@@ -1588,4 +1591,39 @@ test('hud_injector: fullscreen sidecar overlay tags fullscreen-cover to block ch
   const mainHookSrc = buildMainHookScript();
   assert.match(mainHookSrc, /wcAppliedWpEngineTag/);
   assert.match(mainHookSrc, /getWallpaperEngineInfo/);
+});
+
+test('hud_injector: custom composer styles default to empty stock CSS, cover all 12 presets in std/lite modes, and wire into HUD renderer & main hook', () => {
+  assert.equal(COMPOSER_STYLE_IDS.length, 13);
+  assert.equal(normalizeComposerStyle(undefined), 'default');
+  assert.equal(normalizeComposerStyle('invalid_unknown'), 'default');
+  assert.equal(buildHostComposerStyleCss('default'), '');
+  assert.equal(buildHostComposerStyleCss('invalid_unknown'), '');
+
+  for (const id of COMPOSER_STYLE_IDS) {
+    if (id === 'default') continue;
+    assert.equal(normalizeComposerStyle(id), id);
+    const stdCss = buildHostComposerStyleCss(id, { liteMode: false });
+    assert.match(stdCss, /\.surface-composer-card/, `${id} std CSS must style composer card`);
+    assert.match(stdCss, /#antigravity\\\.agentSidePanelInputBox\s*\{/, `${id} std CSS must cleanly reset inner editor box with single-escaped dot`);
+    assert.doesNotMatch(stdCss, /#antigravity\\\\\.agentSidePanelInputBox/, `${id} std CSS must not double-escape inner editor selector`);
+    assert.match(stdCss, /data-agy-composer-tone="light"/, `${id} std CSS must include light theme adaptation`);
+    assert.doesNotMatch(stdCss, /::(?:before|after)/, `${id} CSS must avoid pseudo-element overlays that conflict with host flex/editor layout`);
+    const liteCss = buildHostComposerStyleCss(id, { liteMode: true });
+    assert.match(liteCss, /\.surface-composer-card/, `${id} lite CSS must style composer card`);
+    assert.doesNotMatch(liteCss, /backdrop-filter:\s*blur/, `${id} lite CSS must avoid backdrop-filter blur`);
+    assert.doesNotMatch(liteCss, /@keyframes/, `${id} lite CSS must avoid infinite keyframe animations`);
+  }
+
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.doesNotThrow(() => new Function(rendererSrc), 'native HUD renderer with composer styles must compile cleanly');
+  assert.match(rendererSrc, /agy-monitor-composer-style/);
+  assert.match(rendererSrc, /applyComposerStyle/);
+  assert.match(rendererSrc, /clearComposerStyle/);
+  assert.match(rendererSrc, /popBadge\.style\.color\s*=\s*arcColor;/, 'popBadge percentage color must match context ring severity color');
+  assert.match(rendererSrc, /key\s*===\s*'showOverviewCard'\s*\?\s*state\.display\.showOverviewCard\s*!==\s*false/, 'showOverviewCard checkbox must stay consistent when omitted from hud_display.json');
+
+  const mainHookSrc = buildMainHookScript();
+  assert.doesNotThrow(() => new Function(mainHookSrc), 'main hook with composerStyle must compile cleanly');
+  assert.match(mainHookSrc, /composerStyle/);
 });

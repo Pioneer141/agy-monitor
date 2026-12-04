@@ -13,6 +13,7 @@ import {
 import { createContextPie } from "./components/context_pie.js";
 import { createTokenUsage } from "./components/token_usage.js";
 import { createQuotaCards } from "./components/quota_cards.js";
+import { createModelAndPrompt } from "./components/model_and_prompt.js";
 import { createSessionsHub } from "./components/sessions_hub.js";
 import { createRuntimeBar } from "./components/runtime_bar.js";
 import { createMasteryHub } from "./components/mastery_hub.js";
@@ -192,7 +193,7 @@ export function mountMonitorApp() {
 
   const updateState = {
     phase: "idle", // idle | checking | latest | available | updating | updated | error
-    currentVersion: "1.4.4",
+    currentVersion: "1.4.5",
     remoteVersion: "",
     remoteSha: "",
     remoteMessage: "",
@@ -656,6 +657,7 @@ export function mountMonitorApp() {
       // AGY Console UI stays fixed in zh-CN; language setting exclusively controls Antigravity host UI via CDP.
       components.themeStudio?.update(prefs);
       components.themeStudio?.setAntiBanMode?.(abPolicy.blockHostInject);
+      components.modelAndPrompt?.update(prefs);
       components.boostHub?.updateFromPreferences?.(prefs);
       components.otherHub?.updateFromPreferences?.(prefs);
       components.accountsHub?.setAntiBanMode?.(abPolicy.blockAccounts);
@@ -848,6 +850,23 @@ export function mountMonitorApp() {
     onQuotaUpdate: (quotaData) => {
       mountedExtensions.forEach((ext) => ext?.onQuota?.(quotaData));
     },
+  });
+
+  components.modelAndPrompt = createModelAndPrompt({
+    apiFetch,
+    t: translator,
+    onPromptChanged: async (resp) => {
+      if (typeof resp?.rulesTokens === "number") {
+        state.configuredRulesTokens = resp.rulesTokens;
+        components.contextPie?.setConfiguredRulesTokens?.(resp.rulesTokens);
+      }
+      await refreshPreferences();
+      if (resp?.rulesTokens !== undefined && state.snapshot?.contextPie?.segments) {
+        state.snapshot.contextPie.segments.rulesAddon = resp.rulesTokens;
+      }
+      refreshSnapshot({ force: true });
+    },
+    onToast: showToast,
   });
 
   const handleConversationSelected = (session) => {

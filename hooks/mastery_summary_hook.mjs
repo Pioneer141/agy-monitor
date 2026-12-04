@@ -278,7 +278,7 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   let nextConvState = null;
   if (isNewUserTask) {
     instruction =
-      '【AGY掌握·开场汇报】调工具前先输出1行`[AGY_PROGRESS|10%|10字以内纯中文]`，空一行后用约30字纯中文说明理解与首步，同轮直接调工具勿停顿。';
+      '【AGY掌握·开场汇报】仅本轮输出`[AGY_PROGRESS|10%|10字以内纯中文]`，空一行附30字中文首步（禁裸标签），同轮调工具勿停；无钩子轮严禁再输出。';
     nextConvState = {
       lastInputHash: inputHash || prev.lastInputHash || '',
       lastInvocationNum: invocationNum,
@@ -291,7 +291,7 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
     const elapsed = nowMs - Number(prev.lastPromptAtMs || 0);
     if (elapsed >= effectiveFreqMs) {
       instruction =
-        '【AGY掌握】继续调工具前顺带输出1行`[AGY_PROGRESS|进度%|10字以内纯中文]`（如需附1句中文进展须空一行），直接调工具勿停顿。';
+        '【AGY掌握】仅本轮输出`[AGY_PROGRESS|进度%|10字以内纯中文]`，空一行附1句中文进展（禁裸标签），同轮调工具勿停；无钩子轮严禁重复。';
       nextConvState = {
         lastInputHash: inputHash || prev.lastInputHash || '',
         lastInvocationNum: invocationNum,

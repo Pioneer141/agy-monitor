@@ -634,6 +634,20 @@ export function createThemeStudio({
 
   const themeAntiBanBanner = document.getElementById("themeAntiBanBanner");
   const uiStyleSelector = document.getElementById("uiStyleSelector");
+  const composerStyleGrid = document.getElementById("composerStyleGrid");
+  const composerStyleActiveBadge = document.getElementById("composerStyleActiveBadge");
+  const composerStyleResetBtn = document.getElementById("composerStyleResetBtn");
+  const composerTweaksResetBtn = document.getElementById("composerTweaksResetBtn");
+  const composerTweakRadius = document.getElementById("composerTweakRadius");
+  const composerTweakRadiusVal = document.getElementById("composerTweakRadiusVal");
+  const composerTweakBorder = document.getElementById("composerTweakBorder");
+  const composerTweakBorderVal = document.getElementById("composerTweakBorderVal");
+  const composerTweakBlur = document.getElementById("composerTweakBlur");
+  const composerTweakBlurVal = document.getElementById("composerTweakBlurVal");
+  const composerTweakPadding = document.getElementById("composerTweakPadding");
+  const composerTweakPaddingVal = document.getElementById("composerTweakPaddingVal");
+  const composerTweakShadow = document.getElementById("composerTweakShadow");
+  const composerTweakShadowVal = document.getElementById("composerTweakShadowVal");
   const languageSectionEl = document.querySelector(".theme-language-section");
   const languageSelector = document.getElementById("languageSelector");
   const hostThemeSyncBadge = document.getElementById("hostThemeSyncBadge");
@@ -705,6 +719,9 @@ export function createThemeStudio({
     radius: 10,
     fit: "cover",
     uiStyle: "minimal",
+    composerStyle: "default",
+    composerTweaks: { radius: null, borderWidth: null, blur: null, padding: null, shadow: null },
+    customComposerStyles: [],
     // Read-only host bridge state: no host config is ever written.
     hostThemeSynced: false,
     hostIsLight: null,
@@ -759,6 +776,364 @@ export function createThemeStudio({
     }
   };
 
+  const COMPOSER_STYLE_PRESETS = [
+    { id: "default", key: "theme.composerStyle.default", zh: "原版默认", en: "Stock Default" },
+    { id: "cloud", key: "theme.composerStyle.cloud", zh: "晴空浮岛", en: "Cloud Float" },
+    { id: "glass", key: "theme.composerStyle.glass", zh: "液态玻璃", en: "Liquid Glass" },
+    { id: "siri", key: "theme.composerStyle.siri", zh: "虹彩柔晕", en: "Aurora Halo" },
+    { id: "claude", key: "theme.composerStyle.claude", zh: "暖羊皮纸", en: "Warm Paper" },
+    { id: "swiss", key: "theme.composerStyle.swiss", zh: "瑞士精工", en: "Swiss Minimal" },
+    { id: "raycast", key: "theme.composerStyle.raycast", zh: "命令岛", en: "Command Bar" },
+    { id: "deck", key: "theme.composerStyle.deck", zh: "双层岛舱", en: "Split Deck" },
+    { id: "cyber", key: "theme.composerStyle.cyber", zh: "赛博终端", en: "Cyber HUD" },
+    { id: "sakura", key: "theme.composerStyle.sakura", zh: "樱落轻透", en: "Sakura Glass" },
+    { id: "tactile", key: "theme.composerStyle.tactile", zh: "拟物键帽", en: "Tactile 3D" },
+    { id: "zen", key: "theme.composerStyle.zen", zh: "无界禅意线", en: "Zen Rail" },
+    { id: "pill", key: "theme.composerStyle.pill", zh: "灵动胶囊", en: "Floating Pill" },
+  ];
+  const COMPOSER_STYLE_SET = new Set(COMPOSER_STYLE_PRESETS.map((p) => p.id));
+  const COMPOSER_TWEAK_FIELDS = [
+    { key: "radius", input: composerTweakRadius, valEl: composerTweakRadiusVal, min: 0, max: 36, unit: "px" },
+    { key: "borderWidth", input: composerTweakBorder, valEl: composerTweakBorderVal, min: 0, max: 4, unit: "px" },
+    { key: "blur", input: composerTweakBlur, valEl: composerTweakBlurVal, min: 0, max: 40, unit: "px" },
+    { key: "padding", input: composerTweakPadding, valEl: composerTweakPaddingVal, min: 0, max: 20, unit: "px" },
+    { key: "shadow", input: composerTweakShadow, valEl: composerTweakShadowVal, min: 0, max: 100, unit: "%" },
+  ];
+
+  const normalizeLocalComposerTweaks = (raw) => {
+    const out = { radius: null, borderWidth: null, blur: null, padding: null, shadow: null };
+    if (!raw || typeof raw !== "object") return out;
+    for (const f of COMPOSER_TWEAK_FIELDS) {
+      const v = raw[f.key];
+      if (v === null || v === undefined || v === "" || v === "auto") {
+        out[f.key] = null;
+      } else {
+        const n = Number(v);
+        out[f.key] = Number.isFinite(n) && n >= f.min ? Math.min(f.max, Math.max(f.min, Math.round(n))) : null;
+      }
+    }
+    return out;
+  };
+
+  const hasAnyComposerTweak = () =>
+    COMPOSER_TWEAK_FIELDS.some((f) => state.composerTweaks && state.composerTweaks[f.key] !== null);
+
+  const isKnownComposerStyleId = (styleId) => {
+    if (typeof styleId !== "string" || !styleId) return false;
+    if (COMPOSER_STYLE_SET.has(styleId)) return true;
+    return state.customComposerStyles.some((item) => item && item.id === styleId);
+  };
+
+  const getComposerStyleLabel = (styleId) => {
+    const builtin = COMPOSER_STYLE_PRESETS.find((p) => p.id === styleId);
+    if (builtin) return tr(builtin.key, builtin.zh, builtin.en);
+    const custom = state.customComposerStyles.find((item) => item && item.id === styleId);
+    if (custom && custom.name) return custom.name;
+    return tr(COMPOSER_STYLE_PRESETS[0].key, COMPOSER_STYLE_PRESETS[0].zh, COMPOSER_STYLE_PRESETS[0].en);
+  };
+
+  const syncComposerTweaksUi = () => {
+    const autoText = tr("theme.composerTweakAuto", "自动", "Auto");
+    const activeId = isKnownComposerStyleId(state.composerStyle) ? state.composerStyle : "default";
+    const anyTweak = hasAnyComposerTweak();
+    for (const f of COMPOSER_TWEAK_FIELDS) {
+      const rawVal = state.composerTweaks ? state.composerTweaks[f.key] : null;
+      const isAuto = rawVal === null || rawVal === undefined;
+      if (f.input) {
+        f.input.value = isAuto ? "-1" : String(rawVal);
+      }
+      if (f.valEl) {
+        f.valEl.textContent = isAuto ? autoText : `${rawVal}${f.unit}`;
+        f.valEl.classList.toggle("is-custom-val", !isAuto);
+      }
+    }
+    if (composerTweaksResetBtn) {
+      composerTweaksResetBtn.disabled = !anyTweak;
+    }
+    if (composerStyleResetBtn) {
+      composerStyleResetBtn.disabled = activeId === "default" && !anyTweak;
+    }
+  };
+
+  const selectComposerStyle = (styleId) => {
+    if (!isKnownComposerStyleId(styleId) || styleId === state.composerStyle) return;
+    mutationSeq += 1;
+    state.composerStyle = styleId;
+    renderComposerStyleCards();
+    syncComposerTweaksUi();
+    applyTheme();
+    persistTheme({ silent: true });
+    const labelText = getComposerStyleLabel(styleId);
+    const bd = state.backdropStatus || {};
+    const injectAlive = Boolean(
+      bd.nativeHud?.heartbeat?.alive ||
+      bd.nativeHud?.alive ||
+      bd.cdp?.connected ||
+      bd.cdp?.hudInjected ||
+      (state.hudEnabled !== false && state.hudInjectionMode !== "uia") ||
+      (state.backdropEnabled && (state.hostThemeMode === "inject" || state.hostThemeMode === "cdp"))
+    );
+    onToast?.(
+      injectAlive || styleId === "default"
+        ? tr("theme.composerStyleSwitched", "已切换输入框样式：{style}", "Switched composer style to: {style}", { style: labelText })
+        : tr("theme.composerStyleNeedInject", "已保存「{style}」（开启原生状态栏或壁纸注入后立即生效）", "Saved \"{style}\" (applies once Native/CDP injection is active)", { style: labelText }),
+      injectAlive || styleId === "default" ? "success" : "info"
+    );
+  };
+
+  let launchCustomInFlight = false;
+  const launchCustomComposerStudio = async (triggerBtn = null) => {
+    if (destroyed || launchCustomInFlight) return;
+    launchCustomInFlight = true;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await postJson(apiFetch, "/api/theme/composer/launch-custom", {
+        lang: currentLang === "en" ? "en" : "zh-CN",
+      });
+      if (destroyed) return;
+      const promptText = typeof res?.prompt === "string" ? res.prompt : "";
+      if (promptText && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(promptText);
+        } catch {
+          // Non-fatal: auto-prefill handles direct input insertion when injection is active
+        }
+      }
+      const newConvId = typeof res?.conversationId === "string" ? res.conversationId.trim() : "";
+      if (newConvId && typeof window !== "undefined") {
+        try {
+          window.sidecar?.ui?.toggleConversation?.(newConvId);
+        } catch {
+          // Ignore host postMessage error in standalone preview
+        }
+      }
+      if (newConvId && res?.autoFillReady) {
+        onToast?.(
+          tr(
+            "theme.composerCustomLaunchDone",
+            "已跳入新会话并写入提示词与 Skill 引用，补充风格描述后发送即可",
+            "Opened a new chat with starter prompt & Skill reference — add your vibe and send"
+          ),
+          "success"
+        );
+      } else if (newConvId) {
+        onToast?.(
+          tr(
+            "theme.composerCustomLaunchCopied",
+            "已跳入新会话，定制提示词与 Skill 引用已复制到剪贴板，粘贴即可使用",
+            "Opened a new chat; starter prompt & Skill reference copied to clipboard"
+          ),
+          "info"
+        );
+      } else {
+        onToast?.(
+          tr(
+            "theme.composerCustomLaunchFallback",
+            "定制提示词与 Skill 引用已复制到剪贴板，请新建会话粘贴使用",
+            "Starter prompt & Skill reference copied to clipboard — paste in a new chat"
+          ),
+          "info"
+        );
+      }
+    } catch (err) {
+      if (!destroyed) {
+        onToast?.(
+          err?.message || tr("theme.composerCustomLaunchFailed", "启动自定义样式会话失败", "Failed to launch custom composer style chat"),
+          "error"
+        );
+      }
+    } finally {
+      launchCustomInFlight = false;
+      if (!destroyed && triggerBtn) triggerBtn.disabled = false;
+    }
+  };
+
+  const deleteCustomComposerStyleById = async (styleObj) => {
+    if (destroyed || !styleObj?.id) return;
+    try {
+      const res = await postJson(apiFetch, "/api/theme/composer/custom/delete", {
+        styleId: styleObj.id,
+      });
+      if (destroyed) return;
+      mutationSeq += 1;
+      if (res?.themeState) {
+        hydrateThemeState(res.themeState);
+      } else {
+        state.customComposerStyles = state.customComposerStyles.filter((item) => item && item.id !== styleObj.id);
+        if (state.composerStyle === styleObj.id) state.composerStyle = "default";
+      }
+      renderComposerStyleCards();
+      syncComposerTweaksUi();
+      applyTheme();
+      onToast?.(
+        tr("theme.composerCustomDeleted", "已删除自定义样式：{name}", "Deleted custom style: {name}", {
+          name: styleObj.name || styleObj.id,
+        }),
+        "success"
+      );
+    } catch (err) {
+      if (!destroyed) {
+        onToast?.(
+          err?.message || tr("theme.composerCustomDeleteFailed", "删除自定义样式失败", "Failed to delete custom style"),
+          "error"
+        );
+      }
+    }
+  };
+
+  const renderComposerStyleCards = () => {
+    const activeId = isKnownComposerStyleId(state.composerStyle) ? state.composerStyle : "default";
+    if (composerStyleActiveBadge) {
+      composerStyleActiveBadge.textContent = getComposerStyleLabel(activeId);
+    }
+    if (composerStyleResetBtn) {
+      composerStyleResetBtn.disabled = activeId === "default" && !hasAnyComposerTweak();
+    }
+    if (!composerStyleGrid) return;
+    composerStyleGrid.textContent = "";
+
+    COMPOSER_STYLE_PRESETS.forEach((preset, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "composer-style-card";
+      btn.setAttribute("data-composer-style", preset.id);
+      btn.setAttribute("role", "radio");
+      const isCurrent = preset.id === activeId;
+      btn.classList.toggle("is-active", isCurrent);
+      btn.setAttribute("aria-checked", String(isCurrent));
+
+      const preview = document.createElement("div");
+      preview.className = `cs-mini-box is-style-${preset.id}`;
+      const line = document.createElement("span");
+      line.className = "cs-mini-line";
+      const bar = document.createElement("div");
+      bar.className = "cs-mini-bar";
+      const pill = document.createElement("span");
+      pill.className = "cs-mini-pill";
+      const send = document.createElement("span");
+      send.className = "cs-mini-send";
+      bar.appendChild(pill);
+      bar.appendChild(send);
+      preview.appendChild(line);
+      preview.appendChild(bar);
+
+      const foot = document.createElement("div");
+      foot.className = "cs-card-foot";
+      const label = document.createElement("span");
+      label.className = "cs-card-name";
+      label.textContent = idx === 0 ? getComposerStyleLabel(preset.id) : `${String(idx).padStart(2, "0")} · ${getComposerStyleLabel(preset.id)}`;
+      foot.appendChild(label);
+
+      btn.appendChild(preview);
+      btn.appendChild(foot);
+      btn.addEventListener("click", () => selectComposerStyle(preset.id));
+      composerStyleGrid.appendChild(btn);
+    });
+
+    const customBadgeLabel = tr("theme.composerCustomBadge", "自定义", "Custom");
+    state.customComposerStyles.forEach((custom) => {
+      if (!custom || !custom.id) return;
+      const card = document.createElement("div");
+      card.className = "composer-style-card is-custom-style";
+      card.setAttribute("data-composer-style", custom.id);
+      card.setAttribute("role", "radio");
+      card.setAttribute("tabindex", "0");
+      if (custom.description) card.title = custom.description;
+      const isCurrent = custom.id === activeId;
+      card.classList.toggle("is-active", isCurrent);
+      card.setAttribute("aria-checked", String(isCurrent));
+
+      const preview = document.createElement("div");
+      preview.className = "cs-mini-box is-style-custom";
+      if (custom.preview?.bg) preview.style.background = custom.preview.bg;
+      if (custom.preview?.border) preview.style.borderColor = custom.preview.border;
+      if (typeof custom.preview?.radius === "number") {
+        preview.style.borderRadius = `${Math.max(2, Math.min(20, custom.preview.radius))}px`;
+      }
+      const line = document.createElement("span");
+      line.className = "cs-mini-line";
+      const bar = document.createElement("div");
+      bar.className = "cs-mini-bar";
+      const pill = document.createElement("span");
+      pill.className = "cs-mini-pill";
+      const send = document.createElement("span");
+      send.className = "cs-mini-send";
+      if (custom.preview?.accent) send.style.background = custom.preview.accent;
+      bar.appendChild(pill);
+      bar.appendChild(send);
+      preview.appendChild(line);
+      preview.appendChild(bar);
+
+      const foot = document.createElement("div");
+      foot.className = "cs-card-foot";
+      const label = document.createElement("span");
+      label.className = "cs-card-name";
+      label.textContent = custom.name || custom.id;
+      const tag = document.createElement("span");
+      tag.className = "cs-custom-tag";
+      tag.textContent = customBadgeLabel;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "cs-card-del";
+      delBtn.textContent = "×";
+      delBtn.setAttribute(
+        "aria-label",
+        tr("theme.composerCustomDeleteAria", "删除自定义样式 {name}", "Delete custom style {name}", {
+          name: custom.name || custom.id,
+        })
+      );
+      delBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void deleteCustomComposerStyleById(custom);
+      });
+      foot.appendChild(label);
+      foot.appendChild(tag);
+      foot.appendChild(delBtn);
+
+      card.appendChild(preview);
+      card.appendChild(foot);
+      card.addEventListener("click", () => selectComposerStyle(custom.id));
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectComposerStyle(custom.id);
+        }
+      });
+      composerStyleGrid.appendChild(card);
+    });
+
+    // Dedicated "Custom Style (AI Creator)" action card
+    const createBtn = document.createElement("button");
+    createBtn.type = "button";
+    createBtn.className = "composer-style-card is-create-custom";
+    createBtn.setAttribute("data-composer-action", "create-custom");
+
+    const createPreview = document.createElement("div");
+    createPreview.className = "cs-mini-box cs-mini-create";
+    const plusMark = document.createElement("span");
+    plusMark.className = "cs-create-plus";
+    plusMark.textContent = "+";
+    const subMark = document.createElement("span");
+    subMark.className = "cs-create-sub";
+    subMark.textContent = tr("theme.composerCustomCreateSub", "跳入新会话 · AI 定制写入", "Open new chat · AI writes style");
+    createPreview.appendChild(plusMark);
+    createPreview.appendChild(subMark);
+
+    const createFoot = document.createElement("div");
+    createFoot.className = "cs-card-foot";
+    const createLabel = document.createElement("span");
+    createLabel.className = "cs-card-name";
+    createLabel.textContent = tr("theme.composerCustomCreate", "自定义新样式", "Create Custom");
+    createFoot.appendChild(createLabel);
+
+    createBtn.appendChild(createPreview);
+    createBtn.appendChild(createFoot);
+    createBtn.addEventListener("click", () => {
+      void launchCustomComposerStudio(createBtn);
+    });
+    composerStyleGrid.appendChild(createBtn);
+  };
+
   const buildPayload = () => ({
     activePaletteId: state.activePaletteId,
     colors: { ...state.colors },
@@ -779,6 +1154,8 @@ export function createThemeStudio({
     radius: state.radius,
     fit: state.fit,
     uiStyle: state.uiStyle === "classic" ? "classic" : "minimal",
+    composerStyle: isKnownComposerStyleId(state.composerStyle) ? state.composerStyle : "default",
+    composerTweaks: { ...state.composerTweaks },
   });
 
   const renderBackdropCompanion = () => {
@@ -1288,6 +1665,10 @@ export function createThemeStudio({
         btn.setAttribute("aria-selected", String(isCurrent));
       });
     }
+    const resolvedComposerStyle = COMPOSER_STYLE_SET.has(state.composerStyle) ? state.composerStyle : "default";
+    if (previewStage) {
+      previewStage.setAttribute("data-composer-style", resolvedComposerStyle);
+    }
 
     if (workspaceWallpaperLayer) {
       const bd = state.backdropStatus || {};
@@ -1485,6 +1866,17 @@ export function createThemeStudio({
     if (themeState.uiStyle === "minimal" || themeState.uiStyle === "classic") {
       state.uiStyle = themeState.uiStyle;
     }
+    if (Array.isArray(themeState.customComposerStyles)) {
+      state.customComposerStyles = themeState.customComposerStyles.filter((item) => item && item.id);
+    }
+    if (themeState.composerTweaks && typeof themeState.composerTweaks === "object") {
+      state.composerTweaks = normalizeLocalComposerTweaks(themeState.composerTweaks);
+    }
+    if (typeof themeState.composerStyle === "string" && isKnownComposerStyleId(themeState.composerStyle)) {
+      state.composerStyle = themeState.composerStyle;
+    } else if (themeState.composerStyle === undefined || !isKnownComposerStyleId(state.composerStyle)) {
+      state.composerStyle = "default";
+    }
     if (Array.isArray(themeState.customWallpapers)) {
       state.customWallpapers = themeState.customWallpapers.filter((w) => w && w.id);
     }
@@ -1552,6 +1944,7 @@ export function createThemeStudio({
         syncColorPickers();
         syncSlidersAndFitUi();
         renderWallpaperThumbs();
+        renderComposerStyleCards();
         applyTheme();
       } else if (saveAsNewPaletteName && res.themeState?.palettes) {
         mergePalettesFromServer(res.themeState.palettes);
@@ -2175,8 +2568,28 @@ export function createThemeStudio({
     if (destroyed || backdropStatusInFlight) return;
     backdropStatusInFlight = true;
     try {
+      const reqSeq = mutationSeq;
       const res = await fetchViaSidecar(apiFetch, "/api/theme/backdrop/status");
       if (destroyed) return;
+      if (res?.composerSync && reqSeq === mutationSeq && !persistInFlight && saveTimer === null) {
+        const syncObj = res.composerSync;
+        const nextCustom = Array.isArray(syncObj.customComposerStyles)
+          ? syncObj.customComposerStyles.filter((item) => item && item.id)
+          : state.customComposerStyles;
+        const nextTweaks = syncObj.composerTweaks
+          ? normalizeLocalComposerTweaks(syncObj.composerTweaks)
+          : state.composerTweaks;
+        const nextStyleRaw = typeof syncObj.composerStyle === "string" ? syncObj.composerStyle : state.composerStyle;
+        const nextSig = JSON.stringify({ s: nextStyleRaw, t: nextTweaks, c: nextCustom.map((x) => `${x.id}:${x.updatedAtMs || 0}`) });
+        const curSig = JSON.stringify({ s: state.composerStyle, t: state.composerTweaks, c: state.customComposerStyles.map((x) => `${x.id}:${x.updatedAtMs || 0}`) });
+        if (nextSig !== curSig) {
+          state.customComposerStyles = nextCustom;
+          state.composerTweaks = nextTweaks;
+          state.composerStyle = isKnownComposerStyleId(nextStyleRaw) ? nextStyleRaw : "default";
+          renderComposerStyleCards();
+          syncComposerTweaksUi();
+        }
+      }
       if (res?.status) {
         const sharedKeyOf = (bdObj) =>
           `${Boolean(bdObj?.running && !bdObj?.paused)}|${Boolean(bdObj?.cdp?.styleApplied)}|${Boolean(bdObj?.cdp?.connected)}|${Boolean(bdObj?.nativeHud?.heartbeat?.wallpaperAlive)}`;
@@ -2541,6 +2954,85 @@ export function createThemeStudio({
     });
   }
 
+  // Composer style reset button (restores stock default + clears tweaks)
+  if (composerStyleResetBtn) {
+    const onComposerReset = () => {
+      if (state.composerStyle === "default" && !hasAnyComposerTweak()) return;
+      mutationSeq += 1;
+      state.composerStyle = "default";
+      state.composerTweaks = normalizeLocalComposerTweaks(null);
+      renderComposerStyleCards();
+      syncComposerTweaksUi();
+      applyTheme();
+      persistTheme({ silent: true });
+      onToast?.(
+        tr("theme.composerStyleSwitched", "已切换输入框样式：{style}", "Switched composer style to: {style}", {
+          style: getComposerStyleLabel("default"),
+        }),
+        "success"
+      );
+    };
+    composerStyleResetBtn.addEventListener("click", onComposerReset);
+    cleanups.push(() => composerStyleResetBtn.removeEventListener("click", onComposerReset));
+  }
+
+  // Composer attribute tweaks reset button (keeps active style, sets all attributes to Auto)
+  if (composerTweaksResetBtn) {
+    const onTweaksReset = () => {
+      if (!hasAnyComposerTweak()) return;
+      mutationSeq += 1;
+      state.composerTweaks = normalizeLocalComposerTweaks(null);
+      syncComposerTweaksUi();
+      persistTheme({ silent: true });
+      onToast?.(
+        tr("theme.composerTweaksResetDone", "已重置输入框微调属性为自动", "Reset composer attribute tweaks to Auto"),
+        "success"
+      );
+    };
+    composerTweaksResetBtn.addEventListener("click", onTweaksReset);
+    cleanups.push(() => composerTweaksResetBtn.removeEventListener("click", onTweaksReset));
+  }
+
+  // Composer attribute tweak sliders (-1 = Auto/null, min..max = explicit override)
+  COMPOSER_TWEAK_FIELDS.forEach((f) => {
+    if (f.input) {
+      const applyVal = (commitNow) => {
+        const raw = Number(f.input.value);
+        const nextVal = !Number.isFinite(raw) || raw < f.min ? null : Math.min(f.max, Math.max(f.min, Math.round(raw)));
+        if (state.composerTweaks[f.key] === nextVal && !commitNow) return;
+        mutationSeq += 1;
+        state.composerTweaks[f.key] = nextVal;
+        syncComposerTweaksUi();
+        if (commitNow) {
+          void persistTheme({ silent: true });
+        } else {
+          schedulePersistTheme();
+        }
+      };
+      const onInput = () => applyVal(false);
+      const onChange = () => applyVal(true);
+      f.input.addEventListener("input", onInput);
+      f.input.addEventListener("change", onChange);
+      cleanups.push(() => {
+        f.input.removeEventListener("input", onInput);
+        f.input.removeEventListener("change", onChange);
+      });
+    }
+    if (f.valEl) {
+      const onDblClick = () => {
+        if (state.composerTweaks[f.key] === null) return;
+        mutationSeq += 1;
+        state.composerTweaks[f.key] = null;
+        syncComposerTweaksUi();
+        void persistTheme({ silent: true });
+      };
+      f.valEl.addEventListener("dblclick", onDblClick);
+      cleanups.push(() => f.valEl.removeEventListener("dblclick", onDblClick));
+    }
+  });
+  renderComposerStyleCards();
+  syncComposerTweaksUi();
+
   // Language selector (controls Antigravity host UI via CDP; AGY Console stays fixed in zh-CN)
   if (languageSelector) {
     languageSelector.querySelectorAll("[data-lang]").forEach((btn) => {
@@ -2619,6 +3111,7 @@ export function createThemeStudio({
         syncColorPickers();
         syncSlidersAndFitUi();
         renderWallpaperThumbs();
+        renderComposerStyleCards();
         applyTheme();
       }
       renderBackdropCompanion();
@@ -2646,6 +3139,8 @@ export function createThemeStudio({
       syncColorPickers();
       syncSlidersAndFitUi();
       renderWallpaperThumbs();
+      renderComposerStyleCards();
+      syncComposerTweaksUi();
       applyTheme();
       renderBackdropCompanion();
     },
@@ -2654,6 +3149,8 @@ export function createThemeStudio({
       renderPaletteChips();
       syncColorPickers();
       renderWallpaperThumbs();
+      renderComposerStyleCards();
+      syncComposerTweaksUi();
       applyTheme();
     },
     syncFullscreenFallback() {
@@ -2667,6 +3164,8 @@ export function createThemeStudio({
       renderPaletteChips();
       syncColorPickers();
       renderWallpaperThumbs();
+      renderComposerStyleCards();
+      syncComposerTweaksUi();
       applyTheme();
       renderBackdropCompanion();
     },

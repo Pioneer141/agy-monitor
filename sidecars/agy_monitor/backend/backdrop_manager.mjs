@@ -498,8 +498,11 @@ export async function controlBackdropCompanion(paths, themes = {}, action = 'syn
 
   let launched = false;
   let stopped = false;
+  const launchDisabled =
+    process.env.AGY_DISABLE_BACKDROP_LAUNCH === '1' ||
+    process.env.AGY_DISABLE_BACKDROP_LAUNCH === 'true';
 
-  if (desk.canAutoLaunch) {
+  if (desk.canAutoLaunch && !launchDisabled) {
     if (wantRunning && !current.running) {
       const spawnArgs = buildBackdropSpawnArgs(rt, { isWsl: hostInfo.isWsl, parentPid: process.pid });
       const child = hostInfo.isWsl && hostInfo.wscriptPath

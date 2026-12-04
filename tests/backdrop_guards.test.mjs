@@ -269,4 +269,18 @@ test('AgyBackdrop.cs scopes WinEvent hooks to host PIDs, attaches drag-only loca
   assert.match(src, /_hudEnabledByTray\s*=\s*next\.hudEnabled;/);
   assert.match(src, /bool\s+hudWantActive\s*=/);
   assert.match(src, /if\s*\(\s*!hudWantActive\s*\)\s*waitMs\s*=\s*2000;/);
+
+  // 5. Zombie _dataDir exit guard, direct native_hud_status.json suppression, showOverviewCard preservation & test launch guard
+  const livenessStart = src.indexOf('private bool CheckHostLiveness()');
+  const startMethodStart = src.indexOf('public void Start()', livenessStart);
+  assert.ok(livenessStart > 0 && startMethodStart > livenessStart);
+  const livenessBlock = src.slice(livenessStart, startMethodStart);
+  assert.match(livenessBlock, /!Directory\.Exists\(_dataDir\)/, 'CheckHostLiveness must exit if _dataDir disappears');
+  assert.match(livenessBlock, /!parentAlive\s*&&\s*!File\.Exists\(_themesPath\)/, 'CheckHostLiveness must exit if parent died and themes.json was removed');
+
+  assert.match(src, /native_hud_status\.json/, 'AgyBackdrop.cs must watch native_hud_status.json directly to prevent dual overlapping HUDs');
+  assert.match(src, /IsNativeDomHudActiveNow\s*\(/, 'AgyBackdrop.cs must check fresh native_hud_status.json heartbeat');
+  assert.match(src, /IsNativeHudTakingOver\s*\(/, 'SyncHudForWindow & UIA worker must yield whenever Native DOM HUD is active');
+  assert.match(src, /public\s+bool\s+showOverviewCard\s*=\s*true;/, 'HudDisplayConfig must preserve showOverviewCard when saving hud_display.json');
+  assert.match(fs.readFileSync(BACKDROP_MGR, 'utf8'), /AGY_DISABLE_BACKDROP_LAUNCH/, 'backdrop_manager.mjs must honor AGY_DISABLE_BACKDROP_LAUNCH for test isolation');
 });

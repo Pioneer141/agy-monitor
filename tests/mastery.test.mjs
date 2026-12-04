@@ -77,6 +77,8 @@ test('PreInvocation mastery_summary_hook respects default-off, PLUGIN_DATA fallb
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /30字/);
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /AGY_PROGRESS\|10%/);
   assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /空一行/);
+  assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /禁裸标签/);
+  assert.match(outIntro.injectSteps[0].systemMessage.systemMessage, /无钩子/);
 
   // 4. Within frequency window (15s < 30s) -> zero injection (cache untouched)
   const outSkipped = evaluateMasteryHook(
@@ -94,6 +96,8 @@ test('PreInvocation mastery_summary_hook respects default-off, PLUGIN_DATA fallb
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /10字以内/);
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /AGY_PROGRESS/);
   assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /空一行/);
+  assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /禁裸标签/);
+  assert.match(outPeriodic.injectSteps[0].systemMessage.systemMessage, /无钩子/);
 
   // 6. Turning OFF mid-conversation -> emits ONE-SHOT stop notice to break format inertia, then {} forever
   await storage.updateMasteryConfig({ enabled: false });

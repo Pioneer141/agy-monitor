@@ -50,6 +50,7 @@ namespace AgyBackdropCompanion
         public bool showModel = true;
         public bool showContext = true;
         public bool showQuota = true;
+        public bool showOverviewCard = true;
 
         public HudDisplayConfig Clone()
         {
@@ -59,7 +60,8 @@ namespace AgyBackdropCompanion
                 showCacheHit = showCacheHit,
                 showModel = showModel,
                 showContext = showContext,
-                showQuota = showQuota
+                showQuota = showQuota,
+                showOverviewCard = showOverviewCard
             };
         }
     }
@@ -5386,6 +5388,7 @@ namespace AgyBackdropCompanion
         private readonly string _assetsDir;
         private readonly string _themesPath;
         private readonly string _hudTelemetryPath;
+        private readonly string _nativeHudStatusPath;
         private readonly string _hudActiveViewPath;
         private readonly string _hudDisplayPath;
         private readonly string _consoleViewportPath;
@@ -5434,6 +5437,10 @@ namespace AgyBackdropCompanion
         private long _lastThemesLength = -1;
         private DateTime _lastHudWriteUtc = DateTime.MinValue;
         private long _lastHudLength = -1;
+        private DateTime _lastNativeHudStatusWriteUtc = DateTime.MinValue;
+        private long _lastNativeHudStatusLength = -1;
+        private bool _nativeDomHudActive = false;
+        private long _nativeDomHudUpdatedMs = 0;
         private string _lastHudActiveConvId = "";
         private DateTime _lastHudActiveConvChangedUtc = DateTime.MinValue;
         private DateTime _lastHudDisplayWriteUtc = DateTime.MinValue;
@@ -5489,6 +5496,7 @@ namespace AgyBackdropCompanion
             _assetsDir = assetsDir;
             _themesPath = System.IO.Path.Combine(_dataDir, "themes.json");
             _hudTelemetryPath = System.IO.Path.Combine(_dataDir, "hud_telemetry.json");
+            _nativeHudStatusPath = System.IO.Path.Combine(_dataDir, "native_hud_status.json");
             _hudActiveViewPath = System.IO.Path.Combine(_dataDir, "hud_active_view.json");
             _hudDisplayPath = System.IO.Path.Combine(_dataDir, "hud_display.json");
             _consoleViewportPath = System.IO.Path.Combine(_dataDir, "console_viewport.json");
@@ -5551,8 +5559,19 @@ namespace AgyBackdropCompanion
 
         private bool CheckHostLiveness()
         {
+            if (string.IsNullOrEmpty(_dataDir) || !Directory.Exists(_dataDir))
+            {
+                ShutdownGracefully();
+                return false;
+            }
             if (_parentPid <= 0) return true;
-            if (IsPidAlive(_parentPid) || HasAnyAntigravityHostProcess())
+            bool parentAlive = IsPidAlive(_parentPid);
+            if (!parentAlive && !File.Exists(_themesPath))
+            {
+                ShutdownGracefully();
+                return false;
+            }
+            if (parentAlive || HasAnyAntigravityHostProcess())
             {
                 _orphanSinceUtc = DateTime.MinValue;
                 return true;
@@ -5588,6 +5607,7 @@ namespace AgyBackdropCompanion
             ReloadThemeConfig(true);
             ReloadHudDisplayConfig();
             ReloadHudTelemetry();
+            ReloadNativeHudStatus();
             ReloadConsoleViewport();
             InstallHooks();
             InstallSystemEvents();
@@ -6122,7 +6142,7 @@ namespace AgyBackdropCompanion
                         // Single cross-thread UI snapshot per tick (eliminates N+1 blocking Dispatcher.Invoke calls!)
                         _dispatcher.Invoke(new Action(delegate
                         {
-                            cdpTakesHud = _hudTelemetry != null && _hudTelemetry.cdpHudActive;
+                            cdpTakesHud = IsNativeHudTakingOver();
                             useZeroUia = _config != null && _config.zeroUiaMode;
                             hudWantActive = _config != null && _config.hudEnabled && _hudEnabledByTray && !_pausedByTray && !cdpTakesHud;
                             long vpNowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
@@ -6893,6 +6913,14 @@ namespace AgyBackdropCompanion
                     PushHudTelemetryToWindows();
                 }));
             }
+            else if (IsTargetFile(name, "native_hud_status.json"))
+            {
+                _dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (_disposed) return;
+                    ReloadNativeHudStatus();
+                }));
+            }
             else if (IsTargetFile(name, "hud_display.json"))
             {
                 _dispatcher.BeginInvoke(new Action(delegate
@@ -6949,6 +6977,23 @@ namespace AgyBackdropCompanion
                         ReloadHudTelemetry();
                         PushHudTelemetryToWindows();
                     }
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (File.Exists(_nativeHudStatusPath))
+                {
+                    var info = new FileInfo(_nativeHudStatusPath);
+                    if (info.LastWriteTimeUtc != _lastNativeHudStatusWriteUtc || info.Length != _lastNativeHudStatusLength)
+                    {
+                        ReloadNativeHudStatus();
+                    }
+                }
+                else if (_nativeDomHudActive)
+                {
+                    ReloadNativeHudStatus();
                 }
             }
             catch { }
@@ -7246,7 +7291,8 @@ namespace AgyBackdropCompanion
                     showCacheHit = ReadBool(doc, "showCacheHit", true),
                     showModel = ReadBool(doc, "showModel", true),
                     showContext = ReadBool(doc, "showContext", true),
-                    showQuota = ReadBool(doc, "showQuota", true)
+                    showQuota = ReadBool(doc, "showQuota", true),
+                    showOverviewCard = ReadBool(doc, "showOverviewCard", true)
                 };
             }
             catch { }
@@ -7267,6 +7313,7 @@ namespace AgyBackdropCompanion
                     { "showModel", _hudDisplay.showModel },
                     { "showContext", _hudDisplay.showContext },
                     { "showQuota", _hudDisplay.showQuota },
+                    { "showOverviewCard", _hudDisplay.showOverviewCard },
                     { "updatedAtMs", epochMs }
                 };
                 string tmp = _hudDisplayPath + ".tmp";
@@ -7632,6 +7679,60 @@ namespace AgyBackdropCompanion
                 _hudTelemetry = next;
                 if (cdpChanged)
                 {
+                    if (next.cdpHudActive) CloseHudPopup();
+                    SyncAllWindows(false);
+                }
+            }
+            catch { }
+        }
+
+        private static long NowEpochMs()
+        {
+            return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+        }
+
+        private bool IsNativeDomHudActiveNow()
+        {
+            if (!_nativeDomHudActive || _nativeDomHudUpdatedMs <= 0) return false;
+            long ageMs = NowEpochMs() - _nativeDomHudUpdatedMs;
+            return ageMs >= -5000L && ageMs <= 25000L;
+        }
+
+        private bool IsNativeHudTakingOver()
+        {
+            return (_hudTelemetry != null && _hudTelemetry.cdpHudActive) || IsNativeDomHudActiveNow();
+        }
+
+        private void ReloadNativeHudStatus()
+        {
+            try
+            {
+                bool prevActive = IsNativeDomHudActiveNow();
+                if (!File.Exists(_nativeHudStatusPath))
+                {
+                    _nativeDomHudActive = false;
+                    _nativeDomHudUpdatedMs = 0;
+                    _lastNativeHudStatusWriteUtc = DateTime.MinValue;
+                    _lastNativeHudStatusLength = -1;
+                    if (prevActive) SyncAllWindows(false);
+                    return;
+                }
+                var info = new FileInfo(_nativeHudStatusPath);
+                string raw = ReadTextWithRetry(_nativeHudStatusPath);
+                if (string.IsNullOrEmpty(raw)) return;
+                _lastNativeHudStatusWriteUtc = info.LastWriteTimeUtc;
+                _lastNativeHudStatusLength = info.Length;
+
+                var doc = _json.DeserializeObject(raw) as Dictionary<string, object>;
+                if (doc == null) return;
+                int mountedCount = ReadInt(doc, "mountedCount", 0);
+                long updatedAtMs = ReadLong(doc, "updatedAtMs", 0);
+                _nativeDomHudActive = mountedCount > 0;
+                _nativeDomHudUpdatedMs = updatedAtMs;
+                bool nextActive = IsNativeDomHudActiveNow();
+                if (nextActive != prevActive)
+                {
+                    if (nextActive) CloseHudPopup();
                     SyncAllWindows(false);
                 }
             }
@@ -8120,7 +8221,7 @@ namespace AgyBackdropCompanion
             if (item == null || !Native.IsWindow(item.Hwnd)) return;
 
             bool lightboxOpen = _lightbox != null && _lightbox.IsVisible;
-            bool wantHud = _config.hudEnabled && _hudEnabledByTray && !_pausedByTray && !_hudTelemetry.cdpHudActive && !lightboxOpen;
+            bool wantHud = _config.hudEnabled && _hudEnabledByTray && !_pausedByTray && !IsNativeHudTakingOver() && !lightboxOpen;
             bool hostVisible = Native.IsWindowVisible(item.Hwnd) && !Native.IsIconic(item.Hwnd) && !Native.IsWindowCloaked(item.Hwnd);
             bool validBounds = (winRect.Right - winRect.Left) >= 300 && (winRect.Bottom - winRect.Top) >= 240;
             double hostDpiScale = Native.GetWindowDpiScale(item.Hwnd);

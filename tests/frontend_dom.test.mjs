@@ -777,14 +777,19 @@ test('mountMonitorApp E2E DOM behavior: Follow Latest, force=1, honest no_baseli
   assert.equal(controller.state.followLatest, false);
   assert.equal(controller.state.lockedConvId, 'conv-latest-1');
 
-  // 6. XSS safety: no <script> or untrusted <img> injected by titles or models; Global Rules UI removed
+  // 6. XSS safety: no <script> or untrusted <img> injected by titles, models, or restored Global Rules UI in Other tab
   const allDomText = document.body.textContent;
   assert.ok(allDomText.includes(xssTitle));
   assert.equal(document.querySelectorAll('script').length, 0);
   const activeSessionEl = document.getElementById('activeSessionsList');
   const tokenModelsEl = document.getElementById('tokenModelsList');
-  assert.equal(document.getElementById('promptSelector'), null);
-  assert.equal(document.getElementById('promptDropdown'), null);
+  const otherPanelEl = document.getElementById('panelOther');
+  const promptSelectorEl = document.getElementById('promptSelector');
+  const promptDropdownEl = document.getElementById('promptDropdown');
+  assert.ok(otherPanelEl && promptSelectorEl && promptDropdownEl);
+  assert.equal(otherPanelEl.contains(promptSelectorEl), true, 'Global Rules selector must live inside #panelOther');
+  assert.equal(promptDropdownEl.querySelectorAll('img, script').length, 0);
+  assert.ok(promptDropdownEl.textContent.includes('<script>evil()</script>Rule'));
   assert.equal(activeSessionEl.querySelectorAll('img, script').length, 0);
   assert.equal(tokenModelsEl.querySelectorAll('img, script').length, 0);
   for (const img of document.querySelectorAll('img')) {
@@ -2364,4 +2369,230 @@ test('sessions_hub reuses keyed .session-row DOM nodes on update and conversatio
   assert.match(css, /#panelGeneral\.is-conv-revealed/);
   assert.match(css, /html\.ui-minimal\s+#panelGeneral\s+\.session-meta-tag\.is-waiting/);
   assert.match(css, /html\.ui-minimal\s+#panelGeneral\s+\.session-row-actions[\s\S]*?background:\s*var\(--m-sheet\)/);
+});
+
+test('Theme Studio composer style gallery renders default + 12 presets + custom creator, supports attribute tweaks, custom styles, and new-chat launch', async (t) => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  const prevGlobals = { document: globalThis.document, window: globalThis.window };
+  const toggledConvIds = [];
+  globalThis.document = document;
+  globalThis.window = {
+    location: { pathname: '/' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    sidecar: {
+      ui: {
+        toggleConversation: (id) => toggledConvIds.push(id),
+      },
+    },
+  };
+
+  const { createThemeStudio } = await import(
+    `${pathToFileURL(path.join(FRONTEND_DIR, 'components', 'theme_studio.js')).href}?composer=${Date.now()}`
+  );
+  const savedPayloads = [];
+  const deletedIds = [];
+  let launchCalls = 0;
+  const apiFetch = async (url, opts) => {
+    if (url === '/api/theme/save') {
+      const body = JSON.parse(opts.body);
+      savedPayloads.push(body.themeState);
+      return { ok: true, status: 200, json: async () => ({ ok: true, themeState: body.themeState }) };
+    }
+    if (url === '/api/theme/composer/launch-custom') {
+      launchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          created: true,
+          conversationId: 'conv-custom-style-001',
+          prompt: '请先阅读并遵循技能 composer-style-creator',
+          autoFillReady: true,
+        }),
+      };
+    }
+    if (url === '/api/theme/composer/custom/delete') {
+      const body = JSON.parse(opts.body);
+      deletedIds.push(body.styleId);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          id: body.styleId,
+          themeState: { composerStyle: 'default', customComposerStyles: [] },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  const studio = createThemeStudio({ apiFetch });
+  t.after(() => {
+    studio.destroy();
+    globalThis.document = prevGlobals.document;
+    globalThis.window = prevGlobals.window;
+  });
+
+  const grid = document.getElementById('composerStyleGrid');
+  const badge = document.getElementById('composerStyleActiveBadge');
+  const resetBtn = document.getElementById('composerStyleResetBtn');
+  const tweaksResetBtn = document.getElementById('composerTweaksResetBtn');
+  const radiusSlider = document.getElementById('composerTweakRadius');
+  const radiusVal = document.getElementById('composerTweakRadiusVal');
+
+  assert.equal(grid.children.length, 14, 'Must render default + 12 built-in + 1 create-custom action card');
+  assert.equal(grid.children[0].getAttribute('data-composer-style'), 'default');
+  assert.equal(grid.children[0].classList.contains('is-active'), true);
+  assert.equal(grid.children.at(-1).getAttribute('data-composer-action'), 'create-custom');
+  assert.equal(resetBtn.disabled, true);
+  assert.equal(tweaksResetBtn.disabled, true);
+  assert.equal(badge.textContent, '原版默认');
+  assert.equal(radiusVal.textContent, '自动');
+
+  // Switch to 03 · 虹彩柔晕 (siri)
+  const siriCard = grid.children.find((el) => el.getAttribute('data-composer-style') === 'siri');
+  assert.ok(siriCard);
+  siriCard.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(badge.textContent, '虹彩柔晕');
+  assert.equal(resetBtn.disabled, false);
+  assert.equal(savedPayloads.at(-1)?.composerStyle, 'siri');
+
+  // Adjust radius tweak slider to 24px
+  radiusSlider.value = '24';
+  radiusSlider.dispatchEvent({ type: 'change' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(radiusVal.textContent, '24px');
+  assert.equal(tweaksResetBtn.disabled, false);
+  assert.equal(savedPayloads.at(-1)?.composerTweaks?.radius, 24);
+
+  // Reset tweaks only (keeps siri active)
+  tweaksResetBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(radiusVal.textContent, '自动');
+  assert.equal(tweaksResetBtn.disabled, true);
+  assert.equal(savedPayloads.at(-1)?.composerStyle, 'siri');
+  assert.equal(savedPayloads.at(-1)?.composerTweaks?.radius, null);
+
+  // Hydrate an Agent-created custom style and verify rendering + deletion
+  studio.applyThemeState({
+    composerStyle: 'custom_cs_obsidian_gold',
+    customComposerStyles: [
+      {
+        id: 'custom_cs_obsidian_gold',
+        name: '暗金流光',
+        description: '黑金质感描边',
+        preview: { bg: 'rgb(20, 20, 24)', border: 'rgb(245, 158, 11)', accent: 'rgb(245, 158, 11)', radius: 16 },
+      },
+    ],
+  });
+  assert.equal(grid.children.length, 15, 'Must include custom style card alongside built-in + create card');
+  assert.equal(badge.textContent, '暗金流光');
+
+  // Click create-custom card -> launches new conversation and jumps via sidecar.ui.toggleConversation
+  const createCard = grid.children.find((el) => el.getAttribute('data-composer-action') === 'create-custom');
+  assert.ok(createCard);
+  createCard.click();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(launchCalls, 1);
+  assert.deepEqual(toggledConvIds, ['conv-custom-style-001']);
+
+  // Reset back to stock default
+  resetBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(badge.textContent, '原版默认');
+  assert.equal(resetBtn.disabled, true);
+  assert.equal(savedPayloads.at(-1)?.composerStyle, 'default');
+  assert.deepEqual(deletedIds, []);
+});
+
+test('Other tab restores Global Rules selector, preset switching, help modal, and bundle export', async (t) => {
+  const { buildFrontendBundle } = await import(
+    pathToFileURL(path.join(ROOT, 'sidecars', 'agy_monitor', 'backend', 'bundle_builder.mjs')).href
+  );
+  const bundleCode = await buildFrontendBundle(FRONTEND_DIR);
+  assert.match(bundleCode, /createModelAndPrompt/, 'Bundle must include model_and_prompt component');
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  const prevGlobals = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = document;
+  globalThis.window = {
+    sidecar: { fetch: async () => ({ ok: true, status: 200, async json() { return { ok: true }; } }) },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const otherPanel = document.getElementById('panelOther');
+  const promptCard = document.getElementById('otherPromptCard');
+  const promptBtn = document.getElementById('promptSelectBtn');
+  const promptDropdown = document.getElementById('promptDropdown');
+  const promptActiveName = document.getElementById('promptActiveName');
+  const promptActiveTokens = document.getElementById('promptActiveTokens');
+  const promptHelpBtn = document.getElementById('promptHelpBtn');
+  const promptHelpModal = document.getElementById('promptHelpModal');
+  assert.ok(otherPanel && promptCard && promptBtn && promptDropdown && promptHelpBtn && promptHelpModal);
+  assert.equal(otherPanel.contains(promptCard), true);
+  assert.equal(otherPanel.contains(promptBtn), true);
+
+  const selectedPosts = [];
+  const { createModelAndPrompt } = await import(
+    pathToFileURL(path.join(FRONTEND_DIR, 'components', 'model_and_prompt.js')).href
+  );
+  const comp = createModelAndPrompt({
+    apiFetch: async (url, opts = {}) => {
+      if (url === '/api/prompts/select' && opts.method === 'POST') {
+        const body = JSON.parse(String(opts.body || '{}'));
+        selectedPosts.push(body);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { ok: true, activePromptId: body.presetId, rulesTokens: 128 };
+          },
+        };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    },
+    t: (k) => k,
+  });
+
+  t.after(() => {
+    comp.destroy();
+    globalThis.document = prevGlobals.document;
+    globalThis.window = prevGlobals.window;
+  });
+
+  comp.update({
+    activePromptId: 'official',
+    prompts: [
+      { id: 'official', name: '官方原版', group: 'preset', rulesTokens: 0, builtin: true },
+      { id: 'custom-team', name: '团队规范', group: 'custom', rulesTokens: 128, builtin: false },
+    ],
+  });
+  assert.equal(promptActiveName.textContent, '官方原版');
+  assert.equal(promptActiveTokens.textContent, '+0');
+
+  // Open dropdown and switch to custom preset
+  promptBtn.click();
+  assert.equal(promptDropdown.hidden, false);
+  const customOpt = promptDropdown.querySelector('[data-prompt-id="custom-team"]');
+  assert.ok(customOpt);
+  customOpt.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(selectedPosts, [{ presetId: 'custom-team' }]);
+  assert.equal(promptActiveName.textContent, '团队规范');
+  assert.equal(promptActiveTokens.textContent, '+128');
+
+  // Help modal open and close
+  assert.equal(promptHelpModal.hidden, true);
+  promptHelpBtn.click();
+  assert.equal(promptHelpModal.hidden, false);
+  document.getElementById('promptHelpOkBtn').click();
+  assert.equal(promptHelpModal.hidden, true);
 });
