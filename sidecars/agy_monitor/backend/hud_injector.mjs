@@ -116,16 +116,18 @@ export function buildHostComposerStyleCss(rawStyleId = 'default', options = {}) 
       for (const pre of LIGHT_PREFIXES) {
         push(`${pre} ${stripped}`);
       }
-      if (p.includes('[data-agy-composer-card="1"]')) {
+      if (p.includes('[data-agy-composer-card="1"]') && !p.includes(':not([data-agy-composer-card="1"]')) {
         push(p.replace('[data-agy-composer-card="1"]', '[data-agy-composer-card="1"][data-agy-composer-tone="light"]'));
       }
-      if (p.includes('[data-agy-composer-queued="1"]')) {
+      if (p.includes('[data-agy-composer-queued="1"]') && !p.includes(':not([data-agy-composer-queued="1"]')) {
         push(p.replace('[data-agy-composer-queued="1"]', '[data-agy-composer-queued="1"][data-agy-composer-tone="light"]'));
       }
-      if (p.includes('[data-agy-composer-popup="1"][data-agy-composer-tone]')) {
-        push(p.replace('[data-agy-composer-popup="1"][data-agy-composer-tone]', '[data-agy-composer-popup="1"][data-agy-composer-tone="light"]'));
-      } else if (p.includes('[data-agy-composer-popup="1"]')) {
-        push(p.replace('[data-agy-composer-popup="1"]', '[data-agy-composer-popup="1"][data-agy-composer-tone="light"]'));
+      if (!p.includes(':not([data-agy-composer-popup="1"]')) {
+        if (p.includes('[data-agy-composer-popup="1"][data-agy-composer-tone]')) {
+          push(p.replace('[data-agy-composer-popup="1"][data-agy-composer-tone]', '[data-agy-composer-popup="1"][data-agy-composer-tone="light"]'));
+        } else if (p.includes('[data-agy-composer-popup="1"]')) {
+          push(p.replace('[data-agy-composer-popup="1"]', '[data-agy-composer-popup="1"][data-agy-composer-tone="light"]'));
+        }
       }
     }
     return out.join(',\n');
@@ -1490,11 +1492,12 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
 
   const popupSurfaceBlock = liteMode
     ? `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (Lite Mode — zero backdrop-filter blur) */
-[role="dialog"],
+[role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="alertdialog"],
 [role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
+[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-sonner-toast],
 .monaco-hover,
@@ -1508,11 +1511,12 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
   box-shadow: inset 0 1px 0 var(--agy-lite-highlight), 0 0 0 1px var(--agy-lite-border), 0 10px 28px rgba(0, 0, 0, 0.30) !important;
 }`
     : `/* Translucent frosted-glass popups, dropdowns, dialogs, menus, hover widgets, and tooltips (matches Scheme 1 depth with 100% crisp text) */
-[role="dialog"],
+[role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="alertdialog"],
 [role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [role="tooltip"],
+[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
 [data-sonner-toast],
 .monaco-hover,
@@ -1631,7 +1635,7 @@ body > div:first-of-type {
 }
 
 /* Antigravity 2.0 Sidebar, Top Bar, File Tree & Project List Rows (zero opaque black panels/items) */
-.bg-background,
+.bg-background:not([data-agy-composer-popup="1"]):not([data-side]):not([role="dialog"]):not([role="menu"]):not([role="listbox"]),
 .bg-sidebar,
 [role="navigation"].bg-sidebar,
 [role="navigation"] .bg-sidebar {
@@ -1781,13 +1785,14 @@ export function buildNativeWallpaperEngineScript() {
   'use strict';
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   var VERSION = ${JSON.stringify(NATIVE_HUD_VERSION)};
+  var ENGINE_TAG = VERSION + '-le11';
   var STYLE_ID = ${JSON.stringify(HOST_WALLPAPER_STYLE_ID)};
-  if (window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.version === VERSION) {
+  if (window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.engineTag === ENGINE_TAG) {
     return;
   }
 
   function ensureLayerEngine() {
-    if (window.__agyMonLayerEngine && window.__agyMonLayerEngine.version !== 10) {
+    if (window.__agyMonLayerEngine && window.__agyMonLayerEngine.version !== 11) {
       try { window.__agyMonLayerEngine.stop(); } catch (e) {}
     }
     if (!window.__agyMonLayerEngine) {
@@ -2292,7 +2297,7 @@ export function buildNativeWallpaperEngineScript() {
       window.addEventListener('click', onTopBarClick, { capture: true, passive: true });
 
       window.__agyMonLayerEngine = {
-        version: 10,
+        version: 11,
         throttleMs: MUT_THROTTLE_MS,
         scan: scanLayers,
         stop: function () {
@@ -2341,6 +2346,7 @@ export function buildNativeWallpaperEngineScript() {
 
   window.__agyMonitorWallpaper = {
     version: VERSION,
+    engineTag: ENGINE_TAG,
     apply: function (cssText) {
       if (!cssText || isDisallowedOverlayPage()) return this.remove();
       var el = document.getElementById(STYLE_ID);
@@ -4276,21 +4282,50 @@ export function buildNativeHudRendererScript() {
   }
 
   var composerAuxRaf = 0;
+  var composerAuxFollowupTimer = 0;
+  var activeComposerPopupCount = 0;
+  var lastComposerInteractSyncAt = 0;
 
-  function scheduleComposerAuxSync() {
-    if (state.disposed || !lastComposerStyleSig || composerAuxRaf) return;
-    composerAuxRaf = requestAnimationFrame(function () {
-      composerAuxRaf = 0;
-      if (state.disposed || !lastComposerStyleSig) return;
-      syncComposerAuxNodes();
-    });
+  function scheduleComposerAuxSync(withFollowup) {
+    if (state.disposed || !lastComposerStyleSig) return;
+    if (!composerAuxRaf) {
+      composerAuxRaf = requestAnimationFrame(function () {
+        composerAuxRaf = 0;
+        if (state.disposed || !lastComposerStyleSig) return;
+        syncComposerAuxNodes();
+      });
+    }
+    if (withFollowup || activeComposerPopupCount > 0) {
+      if (composerAuxFollowupTimer) clearTimeout(composerAuxFollowupTimer);
+      composerAuxFollowupTimer = setTimeout(function () {
+        composerAuxFollowupTimer = 0;
+        if (state.disposed || !lastComposerStyleSig) return;
+        syncComposerAuxNodes();
+      }, 90);
+    }
   }
+
+  var onComposerPopupInteract = function () {
+    if (state.disposed || !lastComposerStyleSig || activeComposerPopupCount <= 0) return;
+    var nowMs = Date.now();
+    if (nowMs - lastComposerInteractSyncAt < 60) return;
+    lastComposerInteractSyncAt = nowMs;
+    scheduleComposerAuxSync(true);
+  };
+  document.addEventListener('pointerover', onComposerPopupInteract, { capture: true, passive: true });
+  document.addEventListener('click', onComposerPopupInteract, { capture: true, passive: true });
+  document.addEventListener('focusin', onComposerPopupInteract, { capture: true, passive: true });
 
   function clearComposerStyle() {
     lastComposerStyleSig = '';
+    activeComposerPopupCount = 0;
     if (composerAuxRaf) {
       cancelAnimationFrame(composerAuxRaf);
       composerAuxRaf = 0;
+    }
+    if (composerAuxFollowupTimer) {
+      clearTimeout(composerAuxFollowupTimer);
+      composerAuxFollowupTimer = 0;
     }
     try {
       var stEl = document.getElementById(COMPOSER_STYLE_ID);
@@ -4499,7 +4534,7 @@ export function buildNativeHudRendererScript() {
         };
 
         var cascadeCandidates = document.querySelectorAll(
-          '[role="listbox"], [role="menu"], [data-radix-popper-content-wrapper] > *, [data-floating-ui-portal] > *, [data-base-ui-portal] > *, [data-side], [data-state="open"], body > div'
+          '[role="listbox"], [role="menu"], [role="dialog"]:not([aria-modal="true"]), [data-radix-popper-content-wrapper] > *, [data-floating-ui-portal] > *, [data-base-ui-portal] > *, [data-side], [data-state="open"], body > div, #root > div'
         );
         for (var pass = 0; pass < 2; pass++) {
           var prevLen = matchedPopups.length;
@@ -4510,27 +4545,38 @@ export function buildNativeHudRendererScript() {
           }
           if (anchorRects.length === 0) break;
 
-          for (var cci = 0; cci < cascadeCandidates.length; cci++) {
-            var rawCand = cascadeCandidates[cci];
-            if (!rawCand || rawCand.id === 'root' || rawCand.id === 'app') continue;
-            if (rawCand.closest && rawCand.closest('[role="dialog"], [role="alertdialog"], [data-sonner-toast]')) continue;
-            if (rawCand.querySelector && rawCand.querySelector('iframe, webview, #root, [role="navigation"]')) continue;
-            var cand = unwrapPortalSurface(rawCand);
-            if (isExcludedComposerPopup(cand, card, wrap)) continue;
-            if (matchedPopups.indexOf(cand) >= 0) continue;
+          var tryAttachCandidate = function (rawCand, allowChildFlyout) {
+            if (!rawCand || rawCand.nodeType !== 1 || rawCand.id === 'root' || rawCand.id === 'app') return;
+            if (rawCand.closest && rawCand.closest('[role="alertdialog"], [aria-modal="true"], [data-sonner-toast]')) return;
+            if (rawCand.querySelector && rawCand.querySelector('iframe, webview, #root, [role="navigation"]')) return;
+            var cand = allowChildFlyout ? rawCand : unwrapPortalSurface(rawCand);
+            if (isExcludedComposerPopup(cand, card, wrap)) return;
+            if (matchedPopups.indexOf(cand) >= 0) return;
             var cr2 = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
-            if (!cr2 || cr2.width < 80 || cr2.width > Math.min(560, vw * 0.65) || cr2.height < 28 || cr2.height > vh * 0.88) continue;
-            if (!isFloatingPopover(cand)) continue;
+            if (!cr2 || cr2.width < 80 || cr2.width > Math.min(580, vw * 0.68) || cr2.height < 28 || cr2.height > vh * 0.88) return;
+            if (!isFloatingPopover(cand)) return;
 
             var nearAnchor = false;
             for (var aj = 0; aj < anchorRects.length; aj++) {
               var aEl = anchorRects[aj].el;
               var aR = anchorRects[aj].r;
-              if (aEl === cand || (aEl.contains && aEl.contains(cand)) || (cand.contains && cand.contains(aEl))) continue;
-              var vertMatch = cr2.bottom >= aR.top - 64 && cr2.top <= aR.bottom + 64;
+              if (aEl === cand || (cand.contains && cand.contains(aEl))) continue;
+              var isDescendant = Boolean(aEl.contains && aEl.contains(cand));
+              if (isDescendant) {
+                if (!allowChildFlyout) continue;
+                var sticksOut =
+                  cr2.right > aR.right + 20 ||
+                  cr2.left < aR.left - 20 ||
+                  cr2.bottom > aR.bottom + 20 ||
+                  cr2.top < aR.top - 20;
+                if (!sticksOut) continue;
+                nearAnchor = true;
+                break;
+              }
+              var vertMatch = cr2.bottom >= aR.top - 72 && cr2.top <= aR.bottom + 72;
               if (!vertMatch) continue;
-              var adjRight = cr2.left >= aR.right - 28 && cr2.left <= aR.right + 56;
-              var adjLeft = cr2.right <= aR.left + 28 && cr2.right >= aR.left - 56;
+              var adjRight = cr2.left >= aR.right - 28 && cr2.left <= aR.right + 64;
+              var adjLeft = cr2.right <= aR.left + 28 && cr2.right >= aR.left - 64;
               var overlapX = cr2.right >= aR.left - 24 && cr2.left <= aR.right + 24;
               if (adjRight || adjLeft || overlapX) {
                 nearAnchor = true;
@@ -4538,29 +4584,61 @@ export function buildNativeHudRendererScript() {
               }
             }
             if (nearAnchor) addPopup(cand);
+          };
+
+          for (var cci = 0; cci < cascadeCandidates.length; cci++) {
+            tryAttachCandidate(cascadeCandidates[cci], false);
+          }
+
+          // Also inspect positioned flyout children/siblings around each open anchor (e.g. Usage panel rendered inside/beside model selector)
+          for (var fpi = 0; fpi < anchorRects.length; fpi++) {
+            var aRoot = anchorRects[fpi].el;
+            var scopeContainers = [aRoot, aRoot.parentElement, aRoot.parentElement && aRoot.parentElement.parentElement];
+            for (var sci = 0; sci < scopeContainers.length; sci++) {
+              var sc = scopeContainers[sci];
+              if (!sc || sc === document.body || sc === document.documentElement || sc.id === 'root' || !sc.querySelectorAll) continue;
+              var subDivs = sc.querySelectorAll('div, section, aside');
+              for (var sdi = 0; sdi < subDivs.length && sdi < 120; sdi++) {
+                var sd = subDivs[sdi];
+                var sdSt = window.getComputedStyle ? window.getComputedStyle(sd) : null;
+                if (!sdSt || (sdSt.position !== 'fixed' && sdSt.position !== 'absolute')) continue;
+                tryAttachCandidate(sd, true);
+              }
+            }
           }
           if (matchedPopups.length === prevLen) break;
         }
       }
 
-      // 5. Ancestor-descendant deduplication: never tag both an outer wrapper and an inner child (prevents double borders)
+      // 5. Ancestor-descendant deduplication: drop redundant inner wrappers (prevents double borders) while keeping positioned flyout submenus that extend outside their anchor
       if (matchedPopups.length > 1) {
         var dedupedPopups = [];
         for (var di = 0; di < matchedPopups.length; di++) {
           var nodeA = matchedPopups[di];
+          var rA = nodeA.getBoundingClientRect ? nodeA.getBoundingClientRect() : null;
           var containedByOther = false;
           for (var dj = 0; dj < matchedPopups.length; dj++) {
             if (di === dj) continue;
             var nodeB = matchedPopups[dj];
             if (nodeB && nodeB.contains && nodeB.contains(nodeA)) {
-              containedByOther = true;
-              break;
+              var rB = nodeB.getBoundingClientRect ? nodeB.getBoundingClientRect() : null;
+              var isOutsideFlyout = Boolean(
+                rA &&
+                  rB &&
+                  (rA.right > rB.right + 20 || rA.left < rB.left - 20 || rA.bottom > rB.bottom + 20 || rA.top < rB.top - 20)
+              );
+              if (!isOutsideFlyout) {
+                containedByOther = true;
+                break;
+              }
             }
           }
           if (!containedByOther) dedupedPopups.push(nodeA);
         }
         matchedPopups = dedupedPopups;
       }
+
+      activeComposerPopupCount = matchedPopups.length;
 
       // Sync data-agy-composer-popup attributes cleanly (remove stale tags first)
       var prevPopups = document.querySelectorAll('[data-agy-composer-popup="1"]');
@@ -4626,6 +4704,7 @@ export function buildNativeHudRendererScript() {
     stopTipTrack();
     if (rafId) cancelAnimationFrame(rafId);
     if (composerAuxRaf) { cancelAnimationFrame(composerAuxRaf); composerAuxRaf = 0; }
+    if (composerAuxFollowupTimer) { clearTimeout(composerAuxFollowupTimer); composerAuxFollowupTimer = 0; }
     if (projectAgoTimer) { clearTimeout(projectAgoTimer); projectAgoTimer = 0; }
     if (draftRetryTimer) { clearTimeout(draftRetryTimer); draftRetryTimer = 0; }
     try { if (domObs) domObs.disconnect(); } catch (e) {}
@@ -4634,6 +4713,9 @@ export function buildNativeHudRendererScript() {
     window.removeEventListener('compositionstart', onHudCompStart, true);
     window.removeEventListener('compositionend', onHudCompEnd, true);
     window.removeEventListener('blur', onHudCompEnd);
+    document.removeEventListener('pointerover', onComposerPopupInteract, true);
+    document.removeEventListener('click', onComposerPopupInteract, true);
+    document.removeEventListener('focusin', onComposerPopupInteract, true);
     document.removeEventListener('mousedown', onDocClick, true);
     document.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('resize', onResize);
@@ -5604,6 +5686,9 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
             if (needApply) {
               const wpExpr =
                 '(() => {' +
+                ' if (' + (engineChanged ? 'true' : 'false') + ' && window.__agyMonitorWallpaper) {' +
+                '   try { delete window.__agyMonitorWallpaper; } catch (e) {}' +
+                ' }' +
                 ' if (' + (engineChanged ? 'true' : 'false') + ' || !window.__agyMonitorWallpaper) {' +
                 '   try { (0, eval)(' + JSON.stringify(wpEngineSrc) + '); } catch (e) { return false; }' +
                 ' }' +

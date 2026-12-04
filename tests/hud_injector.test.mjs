@@ -754,7 +754,7 @@ test('hud_injector: scanLayers pauses when document.hidden, rescans on visibilit
   vm.runInContext(scriptSrc, fakeWin);
   fakeWin.__agyMonitorWallpaper.apply('html { color: #fff; }');
 
-  assert.equal(fakeWin.__agyMonLayerEngine.version, 10);
+  assert.equal(fakeWin.__agyMonLayerEngine.version, 11);
   assert.equal(fakeWin.__agyMonLayerEngine.throttleMs, 350);
   const initialCalls = elementsFromPointCalls;
   assert.ok(initialCalls > 0, 'initial visible apply should scan once');
@@ -1628,12 +1628,17 @@ test('hud_injector: custom composer styles default to empty stock CSS, cover all
   assert.match(mainHookSrc, /composerStyle/);
 });
 
-test('hud_injector: composer popups prevent nested double borders and unify cascading Usage submenus against wallpaper transparentization', () => {
+test('hud_injector: composer popups prevent nested double borders, never leak light-mode styles into dark mode, and unify cascading Usage submenus', () => {
   const swissCss = buildHostComposerStyleCss('swiss', { liteMode: false });
   assert.match(
     swissCss,
     /\[data-testid="model-selector-panel"\]:not\(\[data-agy-composer-popup="1"\] \*\)/,
     'fallback popup selectors must never double-style descendants inside an already-tagged composer popup',
+  );
+  assert.doesNotMatch(
+    swissCss,
+    /:not\(\[data-agy-composer-popup="1"\]\[data-agy-composer-tone="light"\]/,
+    'lightSel must NEVER rewrite [data-agy-composer-popup="1"] inside :not(...) (otherwise dark-mode popups match light-mode white background)',
   );
 
   const wpCss = buildHostWallpaperCss(
@@ -1646,9 +1651,16 @@ test('hud_injector: composer popups prevent nested double borders and unify casc
     /\[data-radix-popper-content-wrapper\] > \*:not\(\[data-agy-composer-popup="1"\]\):not\(\[data-agy-composer-popup="1"\] \*\)/,
     'wallpaper popupSurfaceBlock must not double-paint inner popups inside a styled composer popup',
   );
+  assert.match(
+    wpCss,
+    /\.bg-background:not\(\[data-agy-composer-popup="1"\]\)/,
+    'wallpaper .bg-background reset must not strip popup/submenu backgrounds',
+  );
 
   const wpEngineSrc = buildNativeWallpaperEngineScript();
   assert.doesNotThrow(() => new Function(wpEngineSrc), 'native wallpaper engine script must compile cleanly');
+  assert.match(wpEngineSrc, /engineTag/, 'wallpaper engine must hot-reload on engineTag upgrade');
+  assert.match(wpEngineSrc, /version:\s*11/, 'layer engine must bump to version 11 to replace stale v10 instances live');
   assert.match(wpEngineSrc, /\[data-agy-composer-popup="1"\]/, 'wallpaper PROTECT_SEL must protect composer popups');
   assert.match(wpEngineSrc, /\[data-testid="model-selector-panel"\]/, 'wallpaper PROTECT_SEL must protect model selector');
   assert.match(wpEngineSrc, /parseInt\(st\.zIndex,\s*10\)\s*>=\s*20/, 'wallpaper evaluateNode must protect floating popovers/submenus');
@@ -1656,6 +1668,7 @@ test('hud_injector: composer popups prevent nested double borders and unify casc
   const rendererSrc = buildNativeHudRendererScript();
   assert.doesNotThrow(() => new Function(rendererSrc), 'native HUD renderer script must compile cleanly');
   assert.match(rendererSrc, /resolveCanonicalPopup/);
-  assert.match(rendererSrc, /cascadeCandidates/);
+  assert.match(rendererSrc, /onComposerPopupInteract/);
+  assert.match(rendererSrc, /isOutsideFlyout/);
   assert.match(rendererSrc, /dedupedPopups/);
 });
