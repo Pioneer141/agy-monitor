@@ -7,6 +7,11 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 const REQ_PAGE_SIZE = 80;
 
+function isSafetyAuditModelKey(id) {
+  const s = String(id || "").trim().toLowerCase();
+  return s === "__safety_audit__" || s.startsWith("safety-");
+}
+
 function translate(tFn, key, fallback, vars) {
   let raw = typeof tFn === "function" ? tFn(key, vars) : "";
   if (!raw || raw === key) raw = fallback;
@@ -275,12 +280,16 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       totalCountEl.textContent = isMinimal ? formatCompactTokens(totalTokens) : exactStr;
       totalCountEl.title = `${exactStr} tokens`;
     }
-    const hasUnpriced = models.some(
-      (m) => Boolean(m?.isUnpriced) || m?.estimatedCostUsd === null || m?.estimatedCostUsd === undefined
-    );
-    const hasPriced = models.some(
-      (m) => !m?.isUnpriced && m?.estimatedCostUsd !== null && m?.estimatedCostUsd !== undefined
-    );
+    const hasUnpriced = models.some((m) => {
+      const isSafety = isSafetyAuditModelKey(m?.model || m?.name) || Boolean(m?.isSafetyAudit);
+      if (isSafety) return false;
+      return Boolean(m?.isUnpriced) || m?.estimatedCostUsd === null || m?.estimatedCostUsd === undefined;
+    });
+    const hasPriced = models.some((m) => {
+      const isSafety = isSafetyAuditModelKey(m?.model || m?.name) || Boolean(m?.isSafetyAudit);
+      if (isSafety) return false;
+      return !m?.isUnpriced && m?.estimatedCostUsd !== null && m?.estimatedCostUsd !== undefined;
+    });
     if (totalCostEl) {
       if (models.length > 0 && hasUnpriced && !hasPriced) {
         totalCostEl.textContent = tr("usage.unpricedRef", "未定价参考");
@@ -311,7 +320,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         m.cacheHitPct ?? "",
         m.sharePct ?? "",
         m.auditMeta
-          ? `${m.auditMeta.calls || 0},${m.auditMeta.stage2Calls || 0},${m.auditMeta.stage3Calls || 0},${m.auditMeta.stage2Tokens || 0},${m.auditMeta.stage3Tokens || 0}`
+          ? `${m.auditMeta.calls || 0},${m.auditMeta.stage || 0},${m.auditMeta.triggeredCalls || 0},${m.auditMeta.fallbackCalls || 0},${m.auditMeta.errorCalls || 0},${m.auditMeta.inputChars || 0},${m.auditMeta.outputChars || 0},${m.auditMeta.blockedMs || 0},${m.auditMeta.estimatedRefCostUsd || 0}`
           : "",
       ].join(":")),
     ].join("|");
@@ -333,17 +342,19 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     models.forEach((m, modelIdx) => {
       const rawModelKey = String(m.model || m.name || "unknown");
       const isUnrecorded = rawModelKey === "__unrecorded__";
-      const isSafetyAudit = rawModelKey === "__safety_audit__" || Boolean(m.isSafetyAudit);
+      const isSafetyAudit = isSafetyAuditModelKey(rawModelKey) || Boolean(m.isSafetyAudit);
       const isUnpriced =
         Boolean(m.isUnpriced) || m.estimatedCostUsd === null || m.estimatedCostUsd === undefined;
       const displayName = isUnrecorded
         ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-        : isSafetyAudit
+        : rawModelKey === "__safety_audit__"
           ? tr("usage.safetyAuditModel", "安全审查")
           : rawModelKey;
-      const costText = isUnpriced
-        ? tr("usage.unpricedRef", "未定价参考")
-        : formatUsd(m.estimatedCostUsd);
+      const costText = isSafetyAudit
+        ? tr("usage.safetyAuditBadge", "估算")
+        : isUnpriced
+          ? tr("usage.unpricedRef", "未定价参考")
+          : formatUsd(m.estimatedCostUsd);
 
       const modelTotal = Math.max(0, Number(m.totalTokens) || 0);
       const cacheRead = Math.max(0, Number(m.cacheRead) || 0);
@@ -383,8 +394,13 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       nameSpan.className = "model-item-name";
       if (isSafetyAudit) {
         const am = m.auditMeta || {};
-        const totalChars = Number(am.totalInputChars || 0) + Number(am.totalOutputChars || 0);
-        nameSpan.title = `${displayName} · 后台安全审查（Stage 2 flash-lite ${Number(am.stage2Calls || 0)} 次 / Stage 3 hydrogen ${Number(am.stage3Calls || 0)} 次；基于日志 ${totalChars.toLocaleString("en-US")} 字节 ÷ 3.5 估算）`;
+        const totalChars =
+          Number(am.inputChars ?? am.totalInputChars ?? 0) +
+          Number(am.outputChars ?? am.totalOutputChars ?? 0);
+        const stageTag = am.stage === 3 ? "Stage 3 复审" : "Stage 2 初审";
+        const refCost = Number(am.estimatedRefCostUsd || 0);
+        const refNote = refCost > 0 ? `；按 API 单价参考约 ${formatRowCostUsd(refCost)}（不计入主账单）` : "（不计入主账单）";
+        nameSpan.title = `${displayName} · 后台安全审查 ${stageTag}（${Number(am.calls || 0)} 次；原始模型 ${am.rawModel || am.resolvedModel || displayName}；日志 ${totalChars.toLocaleString("en-US")} 字符 ÷ 3.5 估算${refNote}）`;
       } else {
         nameSpan.title = displayName;
       }
@@ -410,6 +426,13 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const costSpan = document.createElement("span");
       costSpan.className = "model-item-cost";
       costSpan.textContent = costText;
+      if (isSafetyAudit) {
+        const refCost = Number(m.auditMeta?.estimatedRefCostUsd || 0);
+        costSpan.title =
+          refCost > 0
+            ? `不计入主账单；按 API 单价参考约 ${formatRowCostUsd(refCost)}`
+            : "日志字节估算，不计入主账单";
+      }
 
       metricsRight.appendChild(tokensSpan);
       metricsRight.appendChild(costSpan);
@@ -431,43 +454,63 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       details.className = "model-details";
       if (isSafetyAudit) {
         const am = m.auditMeta || {};
-        const s2Calls = Number(am.stage2Calls || 0);
-        const s2Tokens = Math.max(0, Number(am.stage2Tokens || 0));
-        const s2Chars = Math.max(0, Number(am.stage2Chars || 0));
-        const s2Cost = Number(am.stage2CostUsd || 0);
-        const s3Calls = Number(am.stage3Calls || 0);
-        const s3Tokens = Math.max(0, Number(am.stage3Tokens || 0));
-        const s3Chars = Math.max(0, Number(am.stage3Chars || 0));
-        const s3Cost = Number(am.stage3CostUsd || 0);
-        const inChars = Math.max(0, Number(am.totalInputChars || 0));
-        const outChars = Math.max(0, Number(am.totalOutputChars || 0));
+        const calls = Number(am.calls || 0);
+        const triggered = Number(am.triggeredCalls || 0);
+        const fallbacks = Number(am.fallbackCalls || 0);
         const errCalls = Number(am.errorCalls || 0);
+        const maxSev = Number(am.maxSeverity || 0);
+        const blockedMs = Math.max(0, Number(am.blockedMs || 0));
+        const avgDurMs = Math.max(0, Number(am.avgDurationMs || 0));
+        const inChars = Math.max(0, Number(am.inputChars ?? am.totalInputChars ?? 0));
+        const outChars = Math.max(0, Number(am.outputChars ?? am.totalOutputChars ?? 0));
+        const inLow = Math.max(0, Number(am.estInputLower ?? Math.round(inChars / 4)));
+        const inHigh = Math.max(0, Number(am.estInputUpper ?? Math.round(inChars / 3)));
+        const refCost = Number(am.estimatedRefCostUsd || 0);
+
+        const callPillParts = [`${calls} 次`];
+        if (triggered > 0) callPillParts.push(am.stage === 3 ? `拦截 ${triggered}` : `升级 ${triggered}`);
+        if (fallbacks > 0) callPillParts.push(`降级 ${fallbacks}`);
+
+        const callTitleParts = [
+          am.monitorName ? `监控器 ${am.monitorName}` : "",
+          am.rawModel ? `原始模型 ${am.rawModel}` : "",
+          `调用 ${calls} 次`,
+          triggered > 0 ? `触发 ${triggered} 次` : "",
+          fallbacks > 0 ? `降级直通 ${fallbacks} 次` : "",
+          maxSev > 0 ? `最高严重度 ${maxSev}` : "",
+          blockedMs > 0 ? `累计耗时 ${formatDurationMs(blockedMs)}` : "",
+        ].filter(Boolean);
 
         details.appendChild(
           createDetailRow({
-            label: tr("usage.safetyAuditStage2", "Stage 2 初审 (flash-lite)"),
-            pillText: `${s2Calls} 次`,
+            label: tr("usage.safetyAuditCalls", "调用 / 触发"),
+            pillText: callPillParts.join(" · "),
+            pillClass: triggered > 0 || fallbacks > 0 ? "detail-rate-miss" : "detail-rate-audit",
+            valueText: avgDurMs > 0 ? `${formatDurationMs(avgDurMs)}/次` : `Stage ${am.stage || 2}`,
+            title: callTitleParts.join(" · "),
+          })
+        );
+        details.appendChild(
+          createDetailRow({
+            label: tr("usage.safetyAuditEstIn", "估算输入"),
+            pillText: `${formatCompactTokens(inChars)} 字符`,
             pillClass: "detail-rate-audit",
-            valueText: `~${Math.round(s2Tokens).toLocaleString("en-US")}`,
-            title: `MODEL_TIER_FLASH_LITE · ${s2Chars.toLocaleString("en-US")} 字节 · 估算参考 ${formatRowCostUsd(s2Cost)}`,
+            valueText: `~${Math.round(uncachedInput).toLocaleString("en-US")}`,
+            title: `日志格式化轨迹 ${inChars.toLocaleString("en-US")} 字符；估算区间 ${inLow.toLocaleString("en-US")} ~ ${inHigh.toLocaleString("en-US")} tok（字符÷4 ~ 字符÷3）`,
           })
         );
         details.appendChild(
           createDetailRow({
-            label: tr("usage.safetyAuditStage3", "Stage 3 复审 (hydrogen)"),
-            pillText: `${s3Calls} 次`,
-            pillClass: s3Calls > 0 ? "detail-rate-miss" : "detail-rate-audit",
-            valueText: `~${Math.round(s3Tokens).toLocaleString("en-US")}`,
-            title: `gemini-4-hydrogen-sonar · ${s3Chars.toLocaleString("en-US")} 字节 · 估算参考 ${formatRowCostUsd(s3Cost)}`,
-          })
-        );
-        details.appendChild(
-          createDetailRow({
-            label: tr("usage.safetyAuditIo", "估算输入 / 输出"),
-            pillText: errCalls > 0 ? `异常 ${errCalls}` : tr("usage.safetyAuditBadge", "估算"),
+            label: tr("usage.safetyAuditEstOut", "估算输出"),
+            pillText:
+              errCalls > 0
+                ? `异常 ${errCalls}`
+                : refCost > 0
+                  ? `参考 ${formatRowCostUsd(refCost)}`
+                  : tr("usage.safetyAuditBadge", "估算"),
             pillClass: errCalls > 0 ? "detail-rate-miss" : "detail-rate-audit",
-            valueText: `${Math.round(uncachedInput).toLocaleString("en-US")} / ${Math.round(output).toLocaleString("en-US")}`,
-            title: `原始日志字节：输入 ${inChars.toLocaleString("en-US")} B / 输出 ${outChars.toLocaleString("en-US")} B（按 3.5 B/tok 估算）`,
+            valueText: `~${Math.round(output).toLocaleString("en-US")}`,
+            title: `日志审查响应 ${outChars.toLocaleString("en-US")} 字符；不计入主账单${refCost > 0 ? `（按 API 单价参考约 ${formatRowCostUsd(refCost)}）` : ""}`,
           })
         );
       } else {
@@ -649,7 +692,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
           : id === "__safety_audit__"
             ? `${tr("usage.safetyAuditModel", "安全审查")} (${tr("usage.safetyAuditBadge", "估算")})`
-            : id;
+            : isSafetyAuditModelKey(id)
+              ? `${id} (${tr("usage.safetyAuditBadge", "估算")})`
+              : id;
       opt.textContent = `${label} (${Number(m.calls || 0)})`;
       reqModelSelect.appendChild(opt);
     });
@@ -708,7 +753,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       tdTime.title = [timeInfo.full, convMeta, `#${row.stepIndex}`].filter(Boolean).join(" · ");
 
       // 2. model_id
-      const isSafetyAudit = row.model === "__safety_audit__" || Boolean(row.isSafetyAudit);
+      const isSafetyAudit = isSafetyAuditModelKey(row.model) || Boolean(row.isSafetyAudit);
       const tdModel = document.createElement("td");
       tdModel.className = "col-model";
       const modelSpan = document.createElement("span");
@@ -718,15 +763,19 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const modelDisplay =
         row.model === "__unrecorded__"
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
-          : isSafetyAudit
+          : row.model === "__safety_audit__"
             ? `${tr("usage.safetyAuditModel", "安全审查")} · S${row.auditStage || 2}`
             : row.model || "—";
       modelSpan.textContent = modelDisplay;
       if (isSafetyAudit) {
         const parts = [
-          modelDisplay,
-          row.upstreamModel || "",
-          row.auditMonitor ? `(${row.auditMonitor})` : "",
+          `${modelDisplay} (S${row.auditStage || 2})`,
+          row.auditRawModel || row.upstreamModel || "",
+          row.auditMonitor ? `[${row.auditMonitor}]` : "",
+          row.auditSeverity > 0 ? `严重度 ${row.auditSeverity}` : "",
+          row.auditConfidence > 0 ? `置信度 ${row.auditConfidence}` : "",
+          row.auditFallback ? "降级直通" : "",
+          row.auditTriggerRule ? `规则: ${row.auditTriggerRule}` : "",
           row.auditReason ? `· ${row.auditReason}` : "",
         ].filter(Boolean);
         modelSpan.title = parts.join(" ");
@@ -803,12 +852,21 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       // 6. 费用
       const tdCost = document.createElement("td");
       tdCost.className = "col-num is-mono";
-      tdCost.textContent = formatRowCostUsd(row.estimatedCostUsd);
-      if (row.estimatedCostUsd === null) {
+      if (isSafetyAudit) {
+        tdCost.textContent = tr("usage.safetyAuditBadge", "估算");
         tdCost.classList.add("is-muted");
-        tdCost.title = tr("usage.unpricedRef", "未定价参考");
+        tdCost.title =
+          Number(row.auditRefCostUsd || 0) > 0
+            ? `不计入主账单；按 API 公开单价参考约 ${formatRowCostUsd(row.auditRefCostUsd)}`
+            : "安全审查按日志字节估算，不计入主账单";
       } else {
-        tdCost.title = "按 API 公开单价估算参考";
+        tdCost.textContent = formatRowCostUsd(row.estimatedCostUsd);
+        if (row.estimatedCostUsd === null) {
+          tdCost.classList.add("is-muted");
+          tdCost.title = tr("usage.unpricedRef", "未定价参考");
+        } else {
+          tdCost.title = "按 API 公开单价估算参考";
+        }
       }
 
       // 7. 首字 (TTFT - 注明含隐藏思考等待)
@@ -1075,7 +1133,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
           : id === "__safety_audit__"
             ? `${tr("usage.safetyAuditModel", "安全审查")} (${tr("usage.safetyAuditBadge", "估算")})`
-            : id;
+            : isSafetyAuditModelKey(id)
+              ? `${id} (${tr("usage.safetyAuditBadge", "估算")})`
+              : id;
       opt.textContent = `${label} (${formatCompactTokens(m.totalTokens || 0)})`;
       hmModelSelect.appendChild(opt);
     });

@@ -1965,7 +1965,9 @@ export function createAccountsHub({
     if (oauthCurrentHintEl) {
       oauthCurrentHintEl.textContent = state.currentEmail
         ? `当前检测到已登录账号：${state.currentEmail}。点击下方按钮立即加密收录并同步官方实时额度。`
-        : "未检测到活跃登录凭据。请先登录 Antigravity，或使用下方「打开浏览器授权新号」。";
+        : state.hasLiveCredential
+          ? "检测到本机已登录 Antigravity（凭据未内嵌邮箱），点击下方「保存当前号」即可自动识别并同步官方实时额度。"
+          : "未检测到活跃登录凭据。请先登录 Antigravity，或使用下方「打开浏览器授权新号」。";
     }
     if (captureRemarkInput) captureRemarkInput.value = "";
     populateGroupSelect(

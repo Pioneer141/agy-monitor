@@ -2716,3 +2716,78 @@ test('account tier auto-detection, manual refinement protection, quota weights (
   assert.equal(parsedImp.items[0].tier, 'ultra_20x');
   assert.equal(parsedImp.items[0].tierSource, 'manual');
 });
+
+test('native Antigravity login without id_token resolves active email via app_storage/LS fallback and syncs quota cleanly', async (t) => {
+  const nowMs = Date.UTC(2026, 11, 5, 3, 40, 0);
+  const fx = createFixture(t, {
+    quotaPayload: {
+      ...makeSampleQuota(82, 91, 100, nowMs + 3600_000),
+      planTier: 'Google AI Pro',
+      rawTierName: 'Google AI Pro',
+    },
+  });
+
+  // Override roamingDir to an isolated temp directory containing Antigravity's app_storage.json
+  const mockRoamingDir = path.join(fx.root, 'antigravity-roaming');
+  fs.mkdirSync(mockRoamingDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(mockRoamingDir, 'app_storage.json'),
+    JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'smokego516@gmail.com', 'agy.onboarding.lastLoginIsGcpTos': 'false' }),
+    'utf8',
+  );
+  fx.driver.getRoamingDir = () => mockRoamingDir;
+
+  // Live Windows Credential Manager has Antigravity 2.x native shape (no id_token, no email, writer_id present)
+  // AND a different refresh_token than the OAuth-imported vault slot for the exact same email.
+  fx.driver.setLive({
+    credObj: {
+      token: {
+        access_token: 'ya29.native_live_token',
+        token_type: 'Bearer',
+        refresh_token: '1//0eNATIVE_LIVE_RT_DIFF_FROM_OAUTH',
+        expiry: new Date(nowMs + 3600_000).toISOString(),
+      },
+      auth_method: 'consumer',
+      writer_id: 'desktop-native',
+    },
+  });
+
+  const mgr = createAccountManager({
+    paths: fx.paths,
+    storage: fx.storage,
+    quotaClient: fx.quotaClient,
+    sidecarBridge: fx.sidecarBridge,
+    driver: fx.driver,
+    allowDirectCloudCodeProbe: false,
+    now: () => nowMs,
+  });
+
+  // Import smokego516@gmail.com with a DIFFERENT OAuth refresh token and no quota yet
+  const imp = await mgr.importAccounts({
+    rawInput: JSON.stringify({
+      email: 'smokego516@gmail.com',
+      refresh_token: '1//0eOAUTH_VAULT_RT_ORIGINAL',
+    }),
+  });
+  assert.equal(imp.ok, true);
+  const accId = imp.accounts[0].id;
+
+  // 1. listAccounts must recognize smokego516@gmail.com as active via app_storage.json fallback
+  const listed = await mgr.listAccounts();
+  assert.equal(listed.hasLiveCredential, true);
+  assert.equal(listed.currentEmail, 'smokego516@gmail.com');
+  assert.equal(listed.accounts[0].isCurrent, true);
+
+  // 2. refreshAccountQuota in officialActiveOnly mode must now succeed via official channel & populate quota
+  const refreshed = await mgr.refreshAccountQuota(accId);
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.mode, 'live');
+  assert.equal(refreshed.account.isCurrent, true);
+  assert.equal(refreshed.account.quota?.groups?.[0]?.fiveHour?.remainingPct, 82);
+
+  // 3. captureCurrentAccount must merge into smokego516@gmail.com rather than creating @antigravity.local
+  const cap = await mgr.captureCurrentAccount();
+  assert.equal(cap.ok, true);
+  assert.equal(cap.isNew, false);
+  assert.equal(cap.account.email, 'smokego516@gmail.com');
+});

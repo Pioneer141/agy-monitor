@@ -644,12 +644,23 @@ export function extractTierFromUserStatus(payload) {
     planInfo?.planName,
     planInfo?.plan_name,
   );
+  const rawEmail = pickStr(
+    userStatus?.email,
+    userStatus?.userEmail,
+    userStatus?.user_email,
+    userStatus?.accountEmail,
+    userStatus?.account_email,
+    payload?.email,
+    payload?.userEmail,
+  ).toLowerCase();
+  const userEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
   const planTier = rawTierName || rawTierId;
-  if (!planTier) return null;
+  if (!planTier && !userEmail) return null;
   return {
     planTier,
     rawTierId,
     rawTierName: rawTierName || rawTierId,
+    ...(userEmail ? { userEmail } : {}),
   };
 }
 
@@ -1034,7 +1045,7 @@ export function createQuotaClient({
                 timeoutMs: Math.min(timeoutMs, 2500),
               });
               const tierMeta = extractTierFromUserStatus(statusPayload);
-              if (tierMeta?.planTier) {
+              if (tierMeta?.planTier || tierMeta?.userEmail) {
                 cachedTierMeta = tierMeta;
                 cachedTierFetchedAtMs = now();
               } else if (keyChanged || refreshTier) {
@@ -1053,6 +1064,9 @@ export function createQuotaClient({
             normalized.planTier = cachedTierMeta.planTier;
             normalized.rawTierName = cachedTierMeta.rawTierName;
             if (cachedTierMeta.rawTierId) normalized.rawTierId = cachedTierMeta.rawTierId;
+          }
+          if (cachedTierMeta?.userEmail) {
+            normalized.userEmail = cachedTierMeta.userEmail;
           }
         }
         cached = normalized;
@@ -1180,5 +1194,6 @@ export function createQuotaClient({
     notifyActivity,
     getThrottleState,
     getComplianceStatus,
+    getCachedUserEmail: () => String(cachedTierMeta?.userEmail || ''),
   };
 }

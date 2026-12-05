@@ -240,29 +240,34 @@ function isAntigravityRoutingLabel(model) {
 }
 
 /**
- * Extracts generation linkage keys from Antigravity `steps.metadata` protobuf:
+ * Extracts generation linkage & origin keys from Antigravity `steps.metadata` protobuf:
  * - field #20 -> field #3: 0-based `gen_metadata.idx`
+ * - field #20 -> field #4: `originCascadeId` (for fork/side-question dedup)
  * - field #9  -> field #11: `responseId` matching `gen_metadata.#1.#4.#11`
  */
 export function parseStepMetadataGenLink(rawBuf) {
-  if (!rawBuf) return { genIdx: null, responseId: null };
+  if (!rawBuf) return { genIdx: null, responseId: null, originCascadeId: null };
   const buf = Buffer.isBuffer(rawBuf)
     ? rawBuf
     : rawBuf instanceof Uint8Array
       ? Buffer.from(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength)
       : null;
-  if (!buf || buf.length === 0) return { genIdx: null, responseId: null };
+  if (!buf || buf.length === 0) return { genIdx: null, responseId: null, originCascadeId: null };
 
   let genIdx = null;
   let responseId = null;
+  let originCascadeId = null;
   try {
     iterProtoFields(buf, (f, w, v) => {
       if (w !== 2) return;
-      if (f === 20 && genIdx === null) {
+      if (f === 20) {
         iterProtoFields(v, (mf, mw, mv) => {
           if (mf === 3 && mw === 0 && genIdx === null) {
             const n = Number(mv);
             if (Number.isSafeInteger(n) && n >= 0) genIdx = n;
+          } else if (mf === 4 && mw === 2 && originCascadeId === null) {
+            const cid = decodeProtoUtf8(mv, 128);
+            if (cid) originCascadeId = cid;
           }
         });
       } else if (f === 9 && responseId === null) {
@@ -275,15 +280,16 @@ export function parseStepMetadataGenLink(rawBuf) {
       }
     });
   } catch {
-    return { genIdx: null, responseId: null };
+    return { genIdx: null, responseId: null, originCascadeId: null };
   }
-  return { genIdx, responseId };
+  return { genIdx, responseId, originCascadeId };
 }
 
 /**
- * Extracts exact upstream thinking vs visible output token split from Antigravity
- * `steps.metadata` protobuf field #9 (`usage`):
+ * Extracts exact upstream token usage from Antigravity `steps.metadata` protobuf field #9 (`usage`):
+ * - field #2: uncached input_tokens
  * - field #3: total output_tokens (= f9 + f10)
+ * - field #5: cache_read_tokens
  * - field #9: thinking_tokens (reasoning/thought tokens)
  * - field #10: visible_output_tokens (text + tool call tokens)
  */
@@ -296,6 +302,8 @@ export function parseStepMetadataUsage(rawBuf) {
       : null;
   if (!buf || buf.length === 0) return null;
 
+  let inputTokens = null;
+  let cacheReadTokens = null;
   let outputTokens = null;
   let thinkingTokens = null;
   let visibleOutputTokens = null;
@@ -305,8 +313,10 @@ export function parseStepMetadataUsage(rawBuf) {
       iterProtoFields(v, (uf, uw, uv) => {
         if (uw !== 0) return;
         const n = Number(uv);
-        if (!Number.isSafeInteger(n) || n < 0 || n > 10_000_000) return;
-        if (uf === 3 && outputTokens === null) outputTokens = n;
+        if (!Number.isSafeInteger(n) || n < 0 || n > 100_000_000) return;
+        if (uf === 2 && inputTokens === null) inputTokens = n;
+        else if (uf === 3 && outputTokens === null) outputTokens = n;
+        else if (uf === 5 && cacheReadTokens === null) cacheReadTokens = n;
         else if (uf === 9 && thinkingTokens === null) thinkingTokens = n;
         else if (uf === 10 && visibleOutputTokens === null) visibleOutputTokens = n;
       });
@@ -314,8 +324,18 @@ export function parseStepMetadataUsage(rawBuf) {
   } catch {
     return null;
   }
-  if (thinkingTokens === null && visibleOutputTokens === null) return null;
+  if (
+    inputTokens === null &&
+    cacheReadTokens === null &&
+    outputTokens === null &&
+    thinkingTokens === null &&
+    visibleOutputTokens === null
+  ) {
+    return null;
+  }
   return {
+    ...(inputTokens !== null ? { inputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
     outputTokens,
     thinkingTokens,
     visibleOutputTokens,
@@ -328,7 +348,7 @@ export function parseStepMetadataUsage(rawBuf) {
  * - field #1 (`chatModel`):
  *   - field #19: `responseModel` (authoritative upstream returned model ID, e.g. `gemini-3.8-flash-n`)
  *   - field #21: `displayLabel` (requested UI model label, e.g. `Gemini 3.8 Flash (High)`)
- *   - field #4 -> field #11: `responseId`
+ *   - field #4 (`usage`): `inputTokens` (#2), `outputTokens` (#3), `cacheReadTokens` (#5), `thinkingTokens` (#9), `responseId` (#11)
  *   - field #20: key/value map (`model_enum`, etc.)
  */
 export function parseGenMetadataRecord(rawBuf) {
@@ -345,6 +365,7 @@ export function parseGenMetadataRecord(rawBuf) {
   let displayLabel = null;
   let responseId = null;
   let modelEnum = null;
+  let usage = null;
   let hasChatModel = false;
 
   try {
@@ -370,13 +391,27 @@ export function parseGenMetadataRecord(rawBuf) {
           } else if (cf === 21 && cw === 2 && displayLabel === null) {
             const lbl = decodeProtoUtf8(cv, 160);
             if (lbl) displayLabel = lbl;
-          } else if (cf === 4 && cw === 2 && responseId === null) {
+          } else if (cf === 4 && cw === 2) {
+            let uIn = null;
+            let uOut = null;
+            let uCache = null;
+            let uThink = null;
             iterProtoFields(cv, (uf, uw, uv) => {
               if (uf === 11 && uw === 2 && responseId === null) {
                 const id = decodeProtoUtf8(uv, 128);
                 if (id) responseId = id;
+              } else if (uw === 0) {
+                const n = Number(uv);
+                if (!Number.isSafeInteger(n) || n < 0 || n > 100_000_000) return;
+                if (uf === 2 && uIn === null) uIn = n;
+                else if (uf === 3 && uOut === null) uOut = n;
+                else if (uf === 5 && uCache === null) uCache = n;
+                else if (uf === 9 && uThink === null) uThink = n;
               }
             });
+            if (uIn !== null || uOut !== null || uCache !== null || uThink !== null) {
+              usage = { inputTokens: uIn, outputTokens: uOut, cacheReadTokens: uCache, thinkingTokens: uThink };
+            }
           } else if (cf === 20 && cw === 2 && modelEnum === null) {
             let key = '';
             let val = '';
@@ -400,7 +435,36 @@ export function parseGenMetadataRecord(rawBuf) {
     displayLabel,
     responseId,
     modelEnum,
+    usage,
   };
+}
+
+function parseErrorDetailsText(rawBuf, depth = 0) {
+  if (!rawBuf || depth > 2) return null;
+  const buf = Buffer.isBuffer(rawBuf)
+    ? rawBuf
+    : rawBuf instanceof Uint8Array
+      ? Buffer.from(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength)
+      : null;
+  if (!buf || buf.length === 0) return null;
+  let found = null;
+  try {
+    iterProtoFields(buf, (_f, w, v) => {
+      if (found || w !== 2 || v.length < 4) return;
+      const text = decodeProtoUtf8(v, 240);
+      if (text && text.length >= 4 && !/^[0-9a-f-]{32,}$/i.test(text)) {
+        found = text;
+        return;
+      }
+      if (depth < 2 && v.length <= 4096) {
+        const nested = parseErrorDetailsText(v, depth + 1);
+        if (nested) found = nested;
+      }
+    });
+  } catch {
+    return null;
+  }
+  return found;
 }
 
 function coarseModelFamilyKey(modelId) {
@@ -654,6 +718,375 @@ export function readConvDbStepTimings(convDbPath, stepIndices) {
   return timings;
 }
 
+const DIRECT_DB_STEP_TYPE_MAP = new Map([
+  [14, 'USER_INPUT'],
+  [15, 'PLANNER_RESPONSE'],
+  [17, 'ERROR_MESSAGE'],
+  [23, 'CHECKPOINT'],
+]);
+
+function mapConvDbStatus(statusInt, stepTypeStr) {
+  if (stepTypeStr === 'ERROR_MESSAGE') return 'ERROR';
+  const n = Number(statusInt);
+  if (n === 3) return 'DONE';
+  if (n === 4) return 'ERROR';
+  if (n === 5 || n === 6) return 'CANCELED';
+  if (n === 7) return 'REJECTED';
+  return null;
+}
+
+function fstatFileStampSync(filePath) {
+  let fd = null;
+  try {
+    // openSync + fstatSync bypasses Windows NTFS directory-entry Length=0 cache lag on active WAL files
+    fd = fs.openSync(filePath, 'r');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    return { size: st.size, mtimeMs: Math.trunc(st.mtimeMs || 0) };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function computeConvDbWalSig(dbPath) {
+  const main = fstatFileStampSync(dbPath);
+  if (!main || main.size <= 0) return null;
+  const wal = fstatFileStampSync(`${dbPath}-wal`);
+  const walPart = wal ? `${wal.size}:${wal.mtimeMs}` : '0:0';
+  return {
+    sig: `${main.size}:${main.mtimeMs}|${walPart}`,
+    mtimeMs: Math.max(main.mtimeMs, wal?.mtimeMs || 0),
+    sizeBytes: main.size + (wal?.size || 0),
+  };
+}
+
+/**
+ * Directly reads exact model, token counts, thinking tokens, TTFT, and duration from an
+ * Antigravity per-conversation SQLite database (`conversations/<convId>.db`), independent of
+ * `transcript.jsonl`. Deduplicates forked/side-question parent steps via `originCascadeId`.
+ */
+export function readConvDbDirectSteps(convDbPath, convId, { minStepIdx = -1, fallbackTsMs = 0 } = {}) {
+  if (!convDbPath || !convId || !fs.existsSync(convDbPath)) {
+    return { rows: [], highWaterIdx: minStepIdx, hasInFlight: false };
+  }
+
+  let convDb = null;
+  try {
+    convDb = new DatabaseSync(convDbPath, { readOnly: true, timeout: 1000 });
+    try {
+      convDb.exec('PRAGMA cache_size = -1000; PRAGMA temp_store = FILE;');
+    } catch {
+      // Ignore pragma restriction on read-only DB
+    }
+
+    const hasStepsTable = Boolean(
+      convDb.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'`).get()
+    );
+    if (!hasStepsTable) {
+      return { rows: [], highWaterIdx: minStepIdx, hasInFlight: false };
+    }
+
+    const stepCols = new Set(
+      convDb
+        .prepare(`PRAGMA table_info(steps)`)
+        .all()
+        .map((c) => String(c.name || '').toLowerCase())
+    );
+    const statusSelect = stepCols.has('status') ? 'status' : '3 AS status';
+    const errSelect = stepCols.has('error_details') ? 'error_details' : 'NULL AS error_details';
+
+    const rawSteps = convDb
+      .prepare(
+        `SELECT idx, step_type, ${statusSelect}, metadata, ${errSelect}
+         FROM steps
+         WHERE idx > ? AND step_type IN (14, 15, 17, 23)
+         ORDER BY idx ASC`
+      )
+      .all(Math.trunc(Number(minStepIdx) || -1));
+
+    if (rawSteps.length === 0) {
+      return { rows: [], highWaterIdx: minStepIdx, hasInFlight: false };
+    }
+
+    const wantedGenIds = new Set();
+    const parsedSteps = [];
+    const normConvId = String(convId).trim().toLowerCase();
+
+    for (const s of rawSteps) {
+      const idx = Number(s.idx);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      const stepType = DIRECT_DB_STEP_TYPE_MAP.get(Number(s.step_type));
+      if (!stepType) continue;
+      const timing = parseStepMetadataTiming(s.metadata);
+      const link = parseStepMetadataGenLink(s.metadata);
+      const usage = parseStepMetadataUsage(s.metadata);
+
+      // Fork / side-question dedup: skip steps cloned from a different parent conversation
+      if (link.originCascadeId && link.originCascadeId.trim().toLowerCase() !== normConvId) {
+        continue;
+      }
+
+      const errorText = s.error_details ? parseErrorDetailsText(s.error_details) : null;
+      // step_type 17 without ERROR status or error text is an internal compaction/ephemeral marker
+      if (stepType === 'ERROR_MESSAGE' && Number(s.status) !== 4 && !errorText) {
+        continue;
+      }
+
+      if (link.genIdx !== null) wantedGenIds.add(link.genIdx);
+      parsedSteps.push({
+        idx,
+        stepType,
+        statusInt: Number(s.status || 0),
+        timing,
+        link,
+        usage,
+        errorText,
+      });
+    }
+
+    if (parsedSteps.length === 0) {
+      const lastRawIdx = Number(rawSteps[rawSteps.length - 1]?.idx ?? minStepIdx);
+      return { rows: [], highWaterIdx: Math.max(minStepIdx, lastRawIdx), hasInFlight: false };
+    }
+
+    const genByIdx = new Map();
+    const hasGenTable = Boolean(
+      convDb.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'`).get()
+    );
+
+    if (hasGenTable) {
+      const CHUNK = 200;
+      const wantedList = [...wantedGenIds];
+      for (let start = 0; start < wantedList.length; start += CHUNK) {
+        const slice = wantedList.slice(start, start + CHUNK);
+        const placeholders = slice.map(() => '?').join(',');
+        const genRows = convDb
+          .prepare(`SELECT idx, data FROM gen_metadata WHERE idx IN (${placeholders}) AND data IS NOT NULL`)
+          .iterate(...slice);
+        for (const gr of genRows) {
+          const gIdx = Number(gr.idx);
+          const parsed = parseGenMetadataRecord(gr.data);
+          if (parsed && Number.isInteger(gIdx)) {
+            genByIdx.set(gIdx, parsed);
+          }
+        }
+      }
+
+      let needsFullGenScan = false;
+      for (const ps of parsedSteps) {
+        if (ps.stepType !== 'PLANNER_RESPONSE') continue;
+        const gen = ps.link.genIdx !== null ? genByIdx.get(ps.link.genIdx) : null;
+        if (!gen || !gen.responseModel || isAntigravityRoutingLabel(gen.responseModel)) {
+          needsFullGenScan = true;
+          break;
+        }
+      }
+
+      let sessionModels = null;
+      const byStepIdx = new Map();
+      const byResponseId = new Map();
+      if (needsFullGenScan) {
+        const allParsed = [];
+        const allGenRows = convDb
+          .prepare(
+            `SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL AND length(data) < 262144 ORDER BY idx ASC`
+          )
+          .iterate();
+        for (const gr of allGenRows) {
+          const gIdx = Number(gr.idx);
+          const parsed = genByIdx.get(gIdx) || parseGenMetadataRecord(gr.data);
+          if (!parsed) continue;
+          if (Number.isInteger(gIdx)) genByIdx.set(gIdx, parsed);
+          allParsed.push(parsed);
+          for (const sIdx of parsed.stepIndices) byStepIdx.set(sIdx, parsed);
+          if (parsed.responseId) byResponseId.set(parsed.responseId, parsed);
+        }
+        sessionModels = buildSessionModelsResolver(allParsed);
+      }
+
+      for (const ps of parsedSteps) {
+        const gen =
+          (ps.link.genIdx !== null ? genByIdx.get(ps.link.genIdx) : null) ||
+          (ps.link.responseId ? byResponseId.get(ps.link.responseId) : null) ||
+          byStepIdx.get(ps.idx) ||
+          null;
+        ps.gen = gen;
+        if (gen) {
+          ps.requestedModelLabel = gen.displayLabel || null;
+          if (gen.responseModel && !isAntigravityRoutingLabel(gen.responseModel)) {
+            ps.upstreamModel = gen.responseModel;
+          } else if (sessionModels) {
+            ps.upstreamModel = sessionModels.recover(gen) || null;
+          }
+        }
+      }
+    }
+
+    const rows = [];
+    let highWaterIdx = minStepIdx;
+    let hasInFlight = false;
+
+    for (const ps of parsedSteps) {
+      const genUsage = ps.gen?.usage || null;
+      const inputTokens = toNonNegInt(ps.usage?.inputTokens ?? genUsage?.inputTokens ?? 0);
+      const cacheReadTokens = toNonNegInt(ps.usage?.cacheReadTokens ?? genUsage?.cacheReadTokens ?? 0);
+      const outputTokens = toNonNegInt(ps.usage?.outputTokens ?? genUsage?.outputTokens ?? 0);
+      const rawThink = ps.usage?.thinkingTokens ?? genUsage?.thinkingTokens ?? null;
+      const thinkingTokens =
+        typeof rawThink === 'number' && Number.isFinite(rawThink) && rawThink >= 0
+          ? Math.trunc(rawThink)
+          : null;
+
+      // Hold watermark before any *recently active* still-streaming PLANNER_RESPONSE lacking final usage/completion;
+      // stale (>60s untouched) 0-token incomplete steps from killed sessions are skipped so db_sig still advances cleanly.
+      const isIncompletePlanner =
+        ps.stepType === 'PLANNER_RESPONSE' &&
+        ps.statusInt !== 3 &&
+        ps.statusInt !== 4 &&
+        ps.statusInt !== 5 &&
+        ps.statusInt !== 6 &&
+        ps.statusInt !== 7 &&
+        inputTokens === 0 &&
+        cacheReadTokens === 0 &&
+        outputTokens === 0;
+      if (isIncompletePlanner) {
+        const isRecentlyTouched = fallbackTsMs > 0 && Date.now() - fallbackTsMs < 60_000;
+        if (isRecentlyTouched) {
+          hasInFlight = true;
+          break;
+        }
+        continue;
+      }
+
+      const createdAtMs = ps.timing?.createdAtMs || Math.trunc(Number(fallbackTsMs) || 0);
+      const status = mapConvDbStatus(ps.statusInt, ps.stepType);
+      const upstreamModel = ps.upstreamModel || null;
+      const requestedModelLabel = ps.requestedModelLabel || null;
+      const model =
+        upstreamModel ||
+        requestedModelLabel ||
+        (ps.gen?.modelEnum && !/^MODEL_(?:PLACEHOLDER|TIER)_/i.test(ps.gen.modelEnum) ? ps.gen.modelEnum : null);
+
+      rows.push({
+        conv_id: convId,
+        step_index: ps.idx,
+        step_type: ps.stepType,
+        created_at_ms: createdAtMs,
+        model,
+        input_tokens: inputTokens,
+        cache_read_tokens: cacheReadTokens,
+        output_tokens: outputTokens,
+        tool_calls_count: 0,
+        content_chars: 0,
+        thinking_chars: 0,
+        duration_ms: ps.timing?.durationMs ?? null,
+        status,
+        error_text: ps.errorText || null,
+        ttft_ms: ps.timing?.ttftMs ?? null,
+        thinking_tokens: thinkingTokens,
+        upstream_model: upstreamModel,
+        requested_model_label: requestedModelLabel,
+      });
+      if (ps.idx > highWaterIdx) highWaterIdx = ps.idx;
+    }
+
+    if (!hasInFlight) {
+      const lastRawIdx = Number(rawSteps[rawSteps.length - 1]?.idx ?? highWaterIdx);
+      if (lastRawIdx > highWaterIdx) highWaterIdx = lastRawIdx;
+    }
+
+    return { rows, highWaterIdx, hasInFlight };
+  } catch {
+    return { rows: [], highWaterIdx: minStepIdx, hasInFlight: false };
+  } finally {
+    if (convDb) {
+      try {
+        convDb.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+export function resolveExtraConversationsDirs(primaryConversationsDir = '') {
+  const geminiBase =
+    typeof process.env.AGY_MONITOR_GEMINI_DIR === 'string' && process.env.AGY_MONITOR_GEMINI_DIR.trim()
+      ? path.resolve(process.env.AGY_MONITOR_GEMINI_DIR.trim())
+      : path.join(os.homedir(), '.gemini');
+  const seen = new Set();
+  if (primaryConversationsDir) {
+    seen.add(normalizeAuditPathKey(path.resolve(primaryConversationsDir)));
+  }
+  const extra = [];
+  for (const root of ['antigravity-cli', 'antigravity-ide', 'antigravity-backup']) {
+    const dir = path.join(geminiBase, root, 'conversations');
+    const key = normalizeAuditPathKey(dir);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (fs.existsSync(dir)) {
+      extra.push(dir);
+    }
+  }
+  return extra;
+}
+
+function discoverConversationDbs(
+  conversationsDirs = [],
+  { coldCache = null, scanTick = 0, fullSweep = true } = {}
+) {
+  const nowMs = Date.now();
+  const byConvId = new Map();
+  const dirs = Array.isArray(conversationsDirs) ? conversationsDirs.filter(Boolean) : [];
+
+  for (const rawDir of dirs) {
+    const dir = path.resolve(rawDir);
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (!name.endsWith('.db')) continue;
+      if (name === 'conversation_summaries.db' || name.startsWith('.')) continue;
+      const convId = name.slice(0, -3);
+      if (!convId || byConvId.has(convId)) continue;
+
+      const dbPath = path.join(dir, name);
+      const cached = coldCache ? coldCache.get(dbPath) : null;
+      if (
+        !fullSweep &&
+        cached &&
+        nowMs - cached.mtimeMs > COLD_CONV_AGE_MS &&
+        scanTick % COLD_RESCAN_MODULO !== 0
+      ) {
+        byConvId.set(convId, { convId, dbPath, sig: cached.sig, mtimeMs: cached.mtimeMs });
+        continue;
+      }
+
+      const stamp = computeConvDbWalSig(dbPath);
+      if (!stamp) continue;
+      if (coldCache) {
+        coldCache.set(dbPath, { sig: stamp.sig, mtimeMs: stamp.mtimeMs });
+      }
+      byConvId.set(convId, { convId, dbPath, sig: stamp.sig, mtimeMs: stamp.mtimeMs });
+    }
+  }
+
+  return [...byConvId.values()];
+}
+
 /**
  * Ensures the SQLite telemetry cache schema exists and configures WAL concurrency.
  * @param {import('node:sqlite').DatabaseSync} db
@@ -745,7 +1178,11 @@ export function ensureCacheSchema(db) {
       triggered INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'ok',
       reason TEXT,
-      error_text TEXT
+      error_text TEXT,
+      severity INTEGER NOT NULL DEFAULT 0,
+      confidence INTEGER NOT NULL DEFAULT 0,
+      fallback INTEGER NOT NULL DEFAULT 0,
+      trigger_rule TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_safety_audit_created
@@ -760,6 +1197,14 @@ export function ensureCacheSchema(db) {
       byte_offset INTEGER NOT NULL,
       header_sig TEXT NOT NULL DEFAULT '',
       last_conv_id TEXT NOT NULL DEFAULT '',
+      last_scan_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS conv_db_watermarks (
+      conv_id TEXT PRIMARY KEY,
+      db_path TEXT NOT NULL,
+      db_sig TEXT NOT NULL,
+      max_step_idx INTEGER NOT NULL DEFAULT -1,
       last_scan_ms INTEGER NOT NULL
     );
   `);
@@ -798,6 +1243,22 @@ export function ensureCacheSchema(db) {
   }
   if (!latestCols.has('latest_requested_label')) {
     db.exec(`ALTER TABLE conv_latest_metrics ADD COLUMN latest_requested_label TEXT`);
+  }
+
+  const auditCols = new Set(
+    db.prepare(`PRAGMA table_info(safety_audit_ledger)`).all().map((c) => String(c.name || '').toLowerCase())
+  );
+  if (!auditCols.has('severity')) {
+    db.exec(`ALTER TABLE safety_audit_ledger ADD COLUMN severity INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!auditCols.has('confidence')) {
+    db.exec(`ALTER TABLE safety_audit_ledger ADD COLUMN confidence INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!auditCols.has('fallback')) {
+    db.exec(`ALTER TABLE safety_audit_ledger ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!auditCols.has('trigger_rule')) {
+    db.exec(`ALTER TABLE safety_audit_ledger ADD COLUMN trigger_rule TEXT`);
   }
 }
 
@@ -1021,7 +1482,11 @@ async function readDeltaLines(
   };
 }
 
-function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefreshConvDb = false } = {}) {
+function recomputeConvMetrics(
+  db,
+  convId,
+  { conversationsDir = null, convDbPathOverride = null, forceRefreshConvDb = false } = {}
+) {
   const rows = db
     .prepare(
       `SELECT step_index, step_type, created_at_ms, model, upstream_model, requested_model_label,
@@ -1039,7 +1504,9 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
   }
 
   let convDbStepTelemetry = null;
-  if (conversationsDir) {
+  const resolvedConvDbPath =
+    convDbPathOverride || (conversationsDir ? path.join(conversationsDir, `${convId}.db`) : null);
+  if (resolvedConvDbPath) {
     const missingConvDbIndices = [];
     const recentPlannerIndices = [];
     for (let i = 0; i < rows.length; i += 1) {
@@ -1067,8 +1534,7 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
       missingConvDbIndices.push(tailIdx);
     }
     if (missingConvDbIndices.length > 0) {
-      const convDbPath = path.join(conversationsDir, `${convId}.db`);
-      const map = readConvDbStepTelemetry(convDbPath, missingConvDbIndices);
+      const map = readConvDbStepTelemetry(resolvedConvDbPath, missingConvDbIndices);
       if (map.size > 0) {
         convDbStepTelemetry = map;
       }
@@ -1306,24 +1772,242 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
 }
 
 export const SAFETY_AUDIT_MODEL_ID = '__safety_audit__';
+export const SAFETY_AUDIT_MODEL_PREFIX = 'safety-';
 export const AUDIT_BYTES_PER_TOKEN = 3.5;
 
-const AUDIT_MAX_INITIAL_TAIL_BYTES = 8 * 1024 * 1024;
+const AUDIT_MAX_INITIAL_TAIL_BYTES = 16 * 1024 * 1024;
+const AUDIT_MAX_CLI_LOG_FILES = 16;
+const AUDIT_CLI_RETENTION_MS = 7 * 24 * 3600 * 1000;
+const AUDIT_MAX_MODEL_ALIASES = 32;
+const AUDIT_MODEL_ENUM_RE = /^MODEL_(?:TIER|PLACEHOLDER)_/i;
+const AUDIT_CONJOINED_SPLIT_RE =
+  /(?=(?:ERROR:\s+logging before google\.Init:\s+)?[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d{3,6}\s+\d+\s+[A-Za-z0-9_.-]+:\d+\])/;
 const AUDIT_GLOG_LINE_RE =
-  /([IWEF])(\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s+(\d+)\s+([^\s\]]+)\]\s*(.*)$/;
+  /^(?:ERROR:\s+logging before google\.Init:\s+)?([IWEF])(\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s+(\d+)\s+([^\s\]]+)\]\s*(.*)$/;
 const AUDIT_CONV_ID_RE =
   /(?:cascade_id:|root_conversation_id="|Conversation ID:\s*)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
-const AUDIT_START_RE = /^LLM Monitor (\S+): Starting evaluation\b/;
-const AUDIT_TRAJ_LEN_RE = /^LLM Monitor (\S+): Trajectory formatted, length:\s*(\d+)/;
-const AUDIT_CALL_RE = /^LLM Monitor (\S+): Calling LLM \(model:\s*([^)]+)\)/;
+const AUDIT_START_RE = /^LLM Monitor ([^:]+):\s*Starting evaluation\b/;
+const AUDIT_TRAJ_LEN_RE = /^LLM Monitor ([^:]+):\s*Trajectory formatted,\s*length:\s*(\d+)/;
+const AUDIT_CALL_RE = /^LLM Monitor ([^:]+):\s*Calling LLM\s*\(model:\s*([^)]+)\)/;
 const AUDIT_RESP_ID_RE = /ResponseID:\s*([A-Za-z0-9_-]+)/;
-const AUDIT_RESP_LEN_RE = /^LLM Monitor (\S+): LLM response received, length:\s*(\d+)/;
-const AUDIT_EVAL_DONE_RE = /^LLM Monitor (\S+): Evaluation complete\.\s*Triggered:\s*(true|false)/i;
+const AUDIT_RESP_LEN_RE = /^LLM Monitor ([^:]+):\s*LLM response received,\s*length:\s*(\d+)/;
+const AUDIT_EVAL_DONE_RE =
+  /^LLM Monitor ([^:]+):\s*Evaluation complete\.\s*Triggered:\s*(true|false)\b(?:.*?Severity:\s*(\d+))?(?:.*?Confidence:\s*(\d+))?/i;
+const AUDIT_RUNNER_FALLBACK_RE =
+  /^Monitor ([^:]+):\s*parent\s+sir_flash_lite\s+failed,\s*running it anyway\b/i;
+const AUDIT_TOOL_SAFETY_TRIGGERED_RE =
+  /^Monitor\s+agy_tool_safety\s+FINISHED:\s*triggered=true\b.*?\breason="((?:\\.|[^"\\])*)"/i;
 const AUDIT_FINISHED_RE =
-  /^Monitor (\S+) FINISHED: triggered=(true|false),\s*reason="([^"]*)"(?:,\s*duration=([^\s,]+))?/;
+  /^Monitor\s+([^\s:]+)\s+FINISHED:\s*triggered=(true|false)\b(?:.*?\breason="((?:\\.|[^"\\])*)")?(?:.*?\bduration=([0-9.]+(?:ns|µs|us|ms|s|m|h)))?/i;
 const AUDIT_STRICT_429_RE =
-  /\b(?:HTTP\s*429|status(?:\s*code)?\s*[:=]?\s*429|RESOURCE_EXHAUSTED|Too\s+Many\s+Requests)\b/i;
-const AUDIT_ERROR_MONITOR_RE = /^LLM Monitor (\S+):\s*(.*)$/;
+  /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*429|status(?:_?code|\s*code)?\s*[:=]?\s*429|RESOURCE_EXHAUSTED|Too\s+Many\s+Requests)\b/i;
+const AUDIT_ERROR_MONITOR_RE = /^LLM Monitor ([^:]+):\s*(.*)$/;
+const AUDIT_ERROR_MODEL_RE = /\bfor model\s+([a-z0-9][a-z0-9._-]{2,64})\b/i;
+
+export function isSafetyAuditModelId(modelId) {
+  const s = String(modelId || '').trim().toLowerCase();
+  return s === SAFETY_AUDIT_MODEL_ID || s.startsWith(SAFETY_AUDIT_MODEL_PREFIX);
+}
+
+function isConcreteSafetyModelId(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length < 3 || s.length > 80) return false;
+  if (AUDIT_MODEL_ENUM_RE.test(s)) return false;
+  if (/^(?:sir_|severe_|agy_|unknown|default)/i.test(s)) return false;
+  return /^[a-z0-9][a-z0-9._/-]*$/i.test(s);
+}
+
+function normalizeSafetyModelSlug(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/^safety-/i, '');
+  if (AUDIT_MODEL_ENUM_RE.test(s)) {
+    s = s.replace(AUDIT_MODEL_ENUM_RE, '').replace(/_/g, '-');
+  } else {
+    s = s.replace(/_/g, '-');
+  }
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+/**
+ * Dynamically resolve a safety audit model display ID (`safety-<slug>`) without hardcoding model versions.
+ */
+export function resolveSafetyModelDisplayId(rawModel = '', monitorName = '', aliases = null) {
+  const raw = String(rawModel || '').trim();
+  const mon = String(monitorName || '').trim();
+  let candidate = '';
+  if (raw && isConcreteSafetyModelId(raw)) {
+    candidate = raw;
+  } else if (aliases && typeof aliases === 'object') {
+    if (raw && isConcreteSafetyModelId(aliases[raw])) candidate = aliases[raw];
+    else if (mon && isConcreteSafetyModelId(aliases[mon])) candidate = aliases[mon];
+  }
+  if (!candidate) {
+    candidate = raw || mon || 'review';
+  }
+  const slug = normalizeSafetyModelSlug(candidate) || 'review';
+  return {
+    safetyModelId: `${SAFETY_AUDIT_MODEL_PREFIX}${slug}`,
+    resolvedModel: slug,
+    rawModel: raw || mon || slug,
+  };
+}
+
+function clampAuditScore(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(100, Math.round(n));
+}
+
+function unescapeGlogQuoted(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s.replace(/\\"/g, '"').replace(/\\n/g, ' ').replace(/\\\\/g, '\\').trim();
+}
+
+function normalizeTriggerRule(raw) {
+  const cleaned = unescapeGlogQuoted(raw).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.slice(0, 160);
+}
+
+function auditFastLineMayMatch(line) {
+  if (!line || line.length < 24) return false;
+  return (
+    line.includes('LLM Monitor ') ||
+    line.includes('Monitor ') ||
+    line.includes('ResponseID:') ||
+    line.includes('cascade_id:') ||
+    line.includes('root_conversation_id="') ||
+    line.includes('Conversation ID:') ||
+    line.includes('RESOURCE_EXHAUSTED') ||
+    line.includes('parent sir_flash_lite') ||
+    line.includes('running it anyway') ||
+    line.includes('429')
+  );
+}
+
+function normalizeAuditPathKey(filePath) {
+  const clean = String(filePath || '').trim();
+  if (!clean) return '';
+  return process.platform === 'win32'
+    ? clean.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    : clean.replace(/\/+$/, '') || '/';
+}
+
+function resolveDefaultCliLogDirs() {
+  const home = os.homedir();
+  const geminiBase =
+    typeof process.env.AGY_MONITOR_GEMINI_DIR === 'string' && process.env.AGY_MONITOR_GEMINI_DIR.trim()
+      ? path.resolve(process.env.AGY_MONITOR_GEMINI_DIR.trim())
+      : path.join(home, '.gemini');
+  return path.join(geminiBase, 'antigravity-cli');
+}
+
+function discoverAuditLogTargets(lsLogPath, { discoverCliLogs = false, cliBaseDir = '', nowMs = Date.now() } = {}) {
+  const targets = [];
+  const seen = new Set();
+  const pushTarget = (filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean) return;
+    const resolvedInput = path.resolve(clean);
+    const key = normalizeAuditPathKey(resolvedInput);
+    if (!key || seen.has(key)) return;
+    if (!fs.existsSync(resolvedInput)) return;
+    let canonicalKey = key;
+    try {
+      const rp = fs.realpathSync(resolvedInput);
+      const rk = normalizeAuditPathKey(rp);
+      if (rk) canonicalKey = rk;
+    } catch {
+      // Fall back to resolved path key
+    }
+    if (seen.has(canonicalKey)) return;
+    seen.add(key);
+    seen.add(canonicalKey);
+    targets.push(resolvedInput);
+  };
+
+  if (lsLogPath && typeof lsLogPath === 'string' && lsLogPath.trim()) {
+    pushTarget(lsLogPath.trim());
+  }
+
+  if (discoverCliLogs) {
+    const baseDir = cliBaseDir && typeof cliBaseDir === 'string' ? path.resolve(cliBaseDir) : resolveDefaultCliLogDirs();
+    const logDir = path.join(baseDir, 'log');
+    let foundRotated = false;
+    try {
+      if (fs.existsSync(logDir)) {
+        const entries = fs.readdirSync(logDir);
+        const cutoffMs = nowMs - AUDIT_CLI_RETENTION_MS;
+        const rotated = [];
+        for (const name of entries) {
+          if (!/^cli-.*\.log$/i.test(name)) continue;
+          const full = path.join(logDir, name);
+          let mtimeMs = 0;
+          try {
+            mtimeMs = Number(fs.statSync(full)?.mtimeMs) || 0;
+          } catch {
+            mtimeMs = 0;
+          }
+          if (mtimeMs > 0 && mtimeMs < cutoffMs) continue;
+          rotated.push({ full, mtimeMs });
+        }
+        if (rotated.length > 0) {
+          foundRotated = true;
+          rotated.sort((a, b) => b.mtimeMs - a.mtimeMs);
+          for (const item of rotated.slice(0, AUDIT_MAX_CLI_LOG_FILES)) {
+            pushTarget(item.full);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal CLI log dir enumeration error
+    }
+    // Skip top-level cli.log when rotated log/cli-*.log exist to avoid double counting
+    if (!foundRotated) {
+      pushTarget(path.join(baseDir, 'cli.log'));
+    }
+  }
+
+  return targets;
+}
+
+function loadAuditModelAliases(db) {
+  const aliases = Object.create(null);
+  try {
+    const row = db.prepare(`SELECT value FROM scan_meta WHERE key = 'audit_model_aliases'`).get();
+    if (row?.value) {
+      const parsed = JSON.parse(String(row.value));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          const cleanKey = String(k || '').trim();
+          const cleanVal = String(v || '').trim();
+          if (cleanKey && isConcreteSafetyModelId(cleanVal)) {
+            aliases[cleanKey] = cleanVal;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return aliases;
+}
+
+function saveAuditModelAliases(stmts, aliases) {
+  const entries = Object.entries(aliases).slice(-AUDIT_MAX_MODEL_ALIASES);
+  const out = {};
+  for (const [k, v] of entries) {
+    out[k] = v;
+  }
+  stmts.upsertMeta.run('audit_model_aliases', JSON.stringify(out));
+}
 
 function resolveDefaultLsLogPath() {
   if (typeof process.env.AGY_MONITOR_LS_LOG_PATH === 'string' && process.env.AGY_MONITOR_LS_LOG_PATH.trim()) {
@@ -1398,32 +2082,32 @@ function estimateAuditTokensFromBytes(bytes) {
   return Math.max(1, Math.round(n / AUDIT_BYTES_PER_TOKEN));
 }
 
-function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.now() } = {}) {
+function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.now(), aliases = null } = {}) {
   if (!lsLogPath || typeof lsLogPath !== 'string' || !lsLogPath.trim()) {
-    return { updated: false, newEvents: 0 };
+    return { updated: false, newEvents: 0, aliasesUpdated: false };
   }
   const targetPath = path.resolve(lsLogPath.trim());
-  let st;
-  try {
-    st = fs.statSync(targetPath);
-    if (!st.isFile() || st.size <= 0) return { updated: false, newEvents: 0 };
-  } catch {
-    return { updated: false, newEvents: 0 };
-  }
-
-  const mtimeMs = Math.round(st.mtimeMs || 0);
-  const sizeBytes = st.size;
   const stmts = getPreparedStatements(db);
   const prev = stmts.selectAuditWatermark.get(targetPath);
 
   let fd = null;
+  let mtimeMs = 0;
+  let sizeBytes = 0;
   let headerSig = '';
   let chunkBuf = null;
   let startOffset = 0;
   let truncated = false;
 
   try {
+    // Open file handle + fstatSync to bypass Windows NTFS directory-entry Length=0 cache lag
     fd = fs.openSync(targetPath, 'r');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) {
+      return { updated: false, newEvents: 0, aliasesUpdated: false };
+    }
+    mtimeMs = Math.round(st.mtimeMs || 0);
+    sizeBytes = st.size;
+
     const headLen = Math.min(sizeBytes, 192);
     const headBuf = Buffer.allocUnsafe(headLen);
     const headRead = fs.readSync(fd, headBuf, 0, headLen, 0);
@@ -1436,7 +2120,7 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
       prev.byte_offset === sizeBytes &&
       prev.header_sig === headerSig
     ) {
-      return { updated: false, newEvents: 0 };
+      return { updated: false, newEvents: 0, aliasesUpdated: false };
     }
 
     truncated = Boolean(prev && (sizeBytes < prev.byte_offset || (prev.header_sig && prev.header_sig !== headerSig)));
@@ -1446,12 +2130,12 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     }
 
     const readLen = sizeBytes - startOffset;
-    if (readLen <= 0) return { updated: false, newEvents: 0 };
+    if (readLen <= 0) return { updated: false, newEvents: 0, aliasesUpdated: false };
     chunkBuf = Buffer.allocUnsafe(readLen);
     const bytesRead = fs.readSync(fd, chunkBuf, 0, readLen, startOffset);
     chunkBuf = chunkBuf.subarray(0, bytesRead);
   } catch {
-    return { updated: false, newEvents: 0 };
+    return { updated: false, newEvents: 0, aliasesUpdated: false };
   } finally {
     if (fd !== null) {
       try {
@@ -1462,12 +2146,27 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     }
   }
 
+  const modelAliases = aliases || loadAuditModelAliases(db);
+  let aliasesUpdated = false;
+  const recordModelAlias = (key, concreteModel) => {
+    const k = String(key || '').trim();
+    const v = String(concreteModel || '').trim();
+    if (!k || !isConcreteSafetyModelId(v)) return;
+    if (modelAliases[k] === v) return;
+    modelAliases[k] = v;
+    aliasesUpdated = true;
+  };
+
   const refMs = mtimeMs > 0 ? mtimeMs : nowMs;
   const activeByGid = new Map();
   const recentByMonitor = new Map();
+  const lastModelByMonitor = new Map();
   const finalized = [];
   let activeConvId = !truncated && prev?.last_conv_id ? String(prev.last_conv_id) : '';
   let activeConvAtMs = refMs;
+  let lastFallbackAtMs = 0;
+  let lastToolSafetyRule = null;
+  let lastEscalatedLightRule = null;
 
   let cursor = 0;
   if (startOffset > 0 && chunkBuf.length > 0 && chunkBuf[0] !== 0x0a) {
@@ -1484,6 +2183,21 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     const key = `${gid}:${monitor}`;
     let rec = activeByGid.get(key);
     if (!rec) {
+      const stage = inferAuditStage(monitor, '');
+      let triggerRule = '';
+      let fallback = false;
+      if (stage === 3) {
+        if (lastEscalatedLightRule && tsMs >= lastEscalatedLightRule.tsMs && tsMs - lastEscalatedLightRule.tsMs <= 500) {
+          triggerRule = lastEscalatedLightRule.rule;
+        } else if (lastToolSafetyRule && tsMs >= lastToolSafetyRule.tsMs && tsMs - lastToolSafetyRule.tsMs <= 1500) {
+          triggerRule = lastToolSafetyRule.rule;
+        }
+        if (lastFallbackAtMs > 0 && tsMs >= lastFallbackAtMs && tsMs - lastFallbackAtMs <= 1500) {
+          fallback = true;
+        }
+      } else if (lastToolSafetyRule && tsMs >= lastToolSafetyRule.tsMs && tsMs - lastToolSafetyRule.tsMs <= 500) {
+        triggerRule = lastToolSafetyRule.rule;
+      }
       rec = {
         key,
         gid,
@@ -1491,7 +2205,7 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
         startByte: lineStartByte,
         startTsMs: tsMs,
         callingTsMs: 0,
-        stage: inferAuditStage(monitor, ''),
+        stage,
         underlyingModel: '',
         inputChars: 0,
         outputChars: 0,
@@ -1499,6 +2213,10 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
         ttftMs: null,
         durationMs: null,
         triggered: false,
+        severity: 0,
+        confidence: 0,
+        fallback,
+        triggerRule,
         status: 'ok',
         reason: '',
         errorText: '',
@@ -1510,22 +2228,9 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     return rec;
   };
 
-  while (cursor < chunkBuf.length) {
-    const nlIdx = chunkBuf.indexOf(0x0a, cursor);
-    const isLastPartial = nlIdx === -1;
-    const lineEnd = isLastPartial ? chunkBuf.length : nlIdx + 1;
-    const lineStartByte = startOffset + cursor;
-    const rawLine = chunkBuf.subarray(cursor, isLastPartial ? chunkBuf.length : nlIdx).toString('utf8').trim();
-    cursor = lineEnd;
-
-    if (isLastPartial && !flushPartial && nowMs - mtimeMs < 500) {
-      break;
-    }
-    consumedBytes = startOffset + cursor;
-    if (!rawLine) continue;
-
-    const glog = AUDIT_GLOG_LINE_RE.exec(rawLine);
-    if (!glog) continue;
+  const processSegment = (segLine, lineStartByte) => {
+    const glog = AUDIT_GLOG_LINE_RE.exec(segLine);
+    if (!glog) return;
 
     const sev = glog[1];
     const tsMs = parseGlogTimestampMs(glog[2], glog[3], glog[4], glog[5], glog[6], glog[7], refMs);
@@ -1542,7 +2247,7 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     if (srcFile.startsWith('llm_monitor.go')) {
       const mStart = AUDIT_START_RE.exec(msg);
       if (mStart) {
-        const monitor = mStart[1];
+        const monitor = mStart[1].trim();
         const prevOpen = activeByGid.get(`${gid}:${monitor}`);
         if (prevOpen && (prevOpen.callingTsMs > 0 || prevOpen.inputChars > 0)) {
           prevOpen.completed = true;
@@ -1550,67 +2255,90 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
           activeByGid.delete(`${gid}:${monitor}`);
         }
         ensureRecord(gid, monitor, lineStartByte, tsMs);
-        continue;
+        return;
       }
 
       const mTraj = AUDIT_TRAJ_LEN_RE.exec(msg);
       if (mTraj) {
-        const rec = ensureRecord(gid, mTraj[1], lineStartByte, tsMs);
+        const rec = ensureRecord(gid, mTraj[1].trim(), lineStartByte, tsMs);
         rec.inputChars = Number(mTraj[2]) || 0;
-        continue;
+        return;
       }
 
       const mCall = AUDIT_CALL_RE.exec(msg);
       if (mCall) {
-        const monitor = mCall[1];
+        const monitor = mCall[1].trim();
         const modelName = mCall[2].trim();
+        if (monitor && modelName) {
+          lastModelByMonitor.set(monitor, modelName);
+          if (isConcreteSafetyModelId(modelName)) {
+            recordModelAlias(monitor, modelName);
+          }
+        }
         const rec = ensureRecord(gid, monitor, lineStartByte, tsMs);
         rec.callingTsMs = tsMs;
         rec.underlyingModel = modelName;
         rec.stage = inferAuditStage(monitor, modelName);
         recentByMonitor.set(monitor, rec);
-        continue;
+        return;
       }
 
       const mRespLen = AUDIT_RESP_LEN_RE.exec(msg);
       if (mRespLen) {
-        const rec = ensureRecord(gid, mRespLen[1], lineStartByte, tsMs);
+        const rec = ensureRecord(gid, mRespLen[1].trim(), lineStartByte, tsMs);
         rec.outputChars = Number(mRespLen[2]) || 0;
         if (rec.callingTsMs > 0) {
           rec.durationMs = Math.max(0, tsMs - rec.callingTsMs);
         }
-        continue;
+        return;
       }
 
       const mEval = AUDIT_EVAL_DONE_RE.exec(msg);
       if (mEval) {
-        const monitor = mEval[1];
+        const monitor = mEval[1].trim();
         const rec = activeByGid.get(`${gid}:${monitor}`);
         if (rec) {
           rec.triggered = mEval[2].toLowerCase() === 'true';
+          rec.severity = clampAuditScore(mEval[3]);
+          rec.confidence = clampAuditScore(mEval[4]);
+          if (rec.stage !== 3 && rec.triggered && rec.triggerRule) {
+            lastEscalatedLightRule = { rule: rec.triggerRule, tsMs };
+          }
           rec.completed = true;
           finalized.push(rec);
           activeByGid.delete(rec.key);
           recentByMonitor.set(monitor, rec);
         }
-        continue;
+        return;
       }
 
       const mErr = AUDIT_ERROR_MONITOR_RE.exec(msg);
       if (mErr && (sev === 'E' || sev === 'W' || AUDIT_STRICT_429_RE.test(msg))) {
-        const monitor = mErr[1];
+        const monitor = mErr[1].trim();
+        const errDetail = String(mErr[2] || msg).slice(0, 240);
+        const mErrModel = AUDIT_ERROR_MODEL_RE.exec(errDetail);
+        if (mErrModel && isConcreteSafetyModelId(mErrModel[1])) {
+          const learned = mErrModel[1].trim();
+          recordModelAlias(monitor, learned);
+          const lastRaw = lastModelByMonitor.get(monitor);
+          if (lastRaw && AUDIT_MODEL_ENUM_RE.test(lastRaw)) {
+            recordModelAlias(lastRaw, learned);
+          }
+        }
         const rec = ensureRecord(gid, monitor, lineStartByte, tsMs);
         rec.status = 'error';
-        rec.errorText = String(mErr[2] || msg).slice(0, 240);
+        rec.errorText = errDetail;
         if (!rec.underlyingModel) {
-          rec.underlyingModel = rec.stage === 3 ? 'gemini-4-hydrogen-sonar' : 'MODEL_TIER_FLASH_LITE';
+          rec.underlyingModel =
+            lastModelByMonitor.get(monitor) ||
+            (rec.stage === 3 ? 'gemini-4-hydrogen-sonar' : 'MODEL_TIER_FLASH_LITE');
         }
         rec.completed = true;
         finalized.push(rec);
         activeByGid.delete(rec.key);
         recentByMonitor.set(monitor, rec);
       }
-      continue;
+      return;
     }
 
     if (srcFile.startsWith('http_helpers.go')) {
@@ -1624,18 +2352,46 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
           }
         }
       }
-      continue;
+      return;
     }
 
     if (srcFile.startsWith('runner.go')) {
+      const mToolSafety = AUDIT_TOOL_SAFETY_TRIGGERED_RE.exec(msg);
+      if (mToolSafety) {
+        const rule = normalizeTriggerRule(mToolSafety[1]);
+        if (rule) {
+          lastToolSafetyRule = { rule, tsMs };
+        }
+        return;
+      }
+
+      const mFb = AUDIT_RUNNER_FALLBACK_RE.exec(msg);
+      if (mFb) {
+        lastFallbackAtMs = tsMs;
+        return;
+      }
+
       const mFin = AUDIT_FINISHED_RE.exec(msg);
       if (mFin) {
-        const monitor = mFin[1];
-        if (monitor === 'agy_tool_safety') continue;
-        const trig = mFin[2] === 'true';
-        const reasonText = String(mFin[3] || '').slice(0, 320);
+        const monitor = mFin[1].trim();
+        if (monitor.toLowerCase() === 'agy_tool_safety') return;
+        const trig = mFin[2].toLowerCase() === 'true';
+        const reasonText = unescapeGlogQuoted(mFin[3] || '').slice(0, 320);
         const durMs = parseGoDurationMs(mFin[4] || '');
-        const has429 = AUDIT_STRICT_429_RE.test(rawLine);
+        const isFailedReason = /^Failed:/i.test(reasonText);
+        const has429 = AUDIT_STRICT_429_RE.test(segLine);
+
+        if (reasonText) {
+          const mErrModel = AUDIT_ERROR_MODEL_RE.exec(reasonText);
+          if (mErrModel && isConcreteSafetyModelId(mErrModel[1])) {
+            const learned = mErrModel[1].trim();
+            recordModelAlias(monitor, learned);
+            const lastRaw = lastModelByMonitor.get(monitor);
+            if (lastRaw && AUDIT_MODEL_ENUM_RE.test(lastRaw)) {
+              recordModelAlias(lastRaw, learned);
+            }
+          }
+        }
 
         // Find matching active or just-finalized record for this monitor within 30s
         let target = recentByMonitor.get(monitor) || null;
@@ -1646,9 +2402,9 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
           target.triggered = trig;
           if (reasonText) target.reason = reasonText;
           if (durMs !== null && durMs > 0) target.durationMs = durMs;
-          if (has429) {
+          if (has429 || isFailedReason) {
             target.status = 'error';
-            target.errorText = target.errorText || 'HTTP 429 RESOURCE_EXHAUSTED';
+            target.errorText = target.errorText || (has429 ? 'HTTP 429 RESOURCE_EXHAUSTED' : reasonText);
           }
           if (!target.completed) {
             target.completed = true;
@@ -1657,6 +2413,29 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
           }
         }
       }
+    }
+  };
+
+  while (cursor < chunkBuf.length) {
+    const nlIdx = chunkBuf.indexOf(0x0a, cursor);
+    const isLastPartial = nlIdx === -1;
+    const lineEnd = isLastPartial ? chunkBuf.length : nlIdx + 1;
+    const lineStartByte = startOffset + cursor;
+    const rawLine = chunkBuf.subarray(cursor, isLastPartial ? chunkBuf.length : nlIdx).toString('utf8').trim();
+    cursor = lineEnd;
+
+    if (isLastPartial && !flushPartial && nowMs - mtimeMs < 500) {
+      break;
+    }
+    consumedBytes = startOffset + cursor;
+    if (!rawLine || !auditFastLineMayMatch(rawLine)) continue;
+
+    // Split Windows concurrent conjoined glog lines on embedded glog headers
+    const segments = rawLine.length > 60 ? rawLine.split(AUDIT_CONJOINED_SPLIT_RE) : [rawLine];
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i].trim();
+      if (!seg || !auditFastLineMayMatch(seg)) continue;
+      processSegment(seg, lineStartByte);
     }
   }
 
@@ -1722,8 +2501,16 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
         rec.status,
         rec.reason || null,
         rec.errorText || null,
+        rec.severity || 0,
+        rec.confidence || 0,
+        rec.fallback ? 1 : 0,
+        rec.triggerRule || null,
       );
       newEvents += 1;
+    }
+
+    if (aliasesUpdated) {
+      saveAuditModelAliases(stmts, modelAliases);
     }
 
     stmts.upsertAuditWatermark.run(
@@ -1745,7 +2532,27 @@ function scanSafetyAuditLog(db, lsLogPath, { flushPartial = false, nowMs = Date.
     throw err;
   }
 
-  return { updated: newEvents > 0, newEvents };
+  return { updated: newEvents > 0 || aliasesUpdated, newEvents, aliasesUpdated };
+}
+
+function scanSafetyAuditLogs(db, lsLogPath, { flushPartial = false, nowMs = Date.now(), discoverCliLogs = false, cliBaseDir = '' } = {}) {
+  const targets = discoverAuditLogTargets(lsLogPath, { discoverCliLogs, cliBaseDir, nowMs });
+  if (targets.length === 0) {
+    return { updated: false, newEvents: 0 };
+  }
+  const aliases = loadAuditModelAliases(db);
+  let totalNewEvents = 0;
+  let anyUpdated = false;
+  for (const target of targets) {
+    try {
+      const res = scanSafetyAuditLog(db, target, { flushPartial, nowMs, aliases });
+      if (res.updated) anyUpdated = true;
+      totalNewEvents += res.newEvents || 0;
+    } catch {
+      // Non-fatal individual log read error
+    }
+  }
+  return { updated: anyUpdated, newEvents: totalNewEvents };
 }
 
 function computeDbEtag(db) {
@@ -1761,14 +2568,16 @@ function computeDbEtag(db) {
   const auditAgg = db
     .prepare(
       `SELECT COUNT(*) AS cnt, COALESCE(SUM(input_tokens + output_tokens), 0) AS tokSum,
-              COALESCE(MAX(created_at_ms), 0) AS maxTs
+              COALESCE(MAX(created_at_ms), 0) AS maxTs,
+              COALESCE(SUM(severity + fallback), 0) AS metaSum
        FROM safety_audit_ledger`
     )
     .get();
+  const aliasMeta = db.prepare(`SELECT LENGTH(value) AS len FROM scan_meta WHERE key = 'audit_model_aliases'`).get();
   const wm = db
     .prepare(`SELECT COUNT(*) AS files, COALESCE(SUM(byte_offset), 0) AS offsetSum FROM session_watermarks`)
     .get();
-  const raw = `${agg.cnt}:${agg.tokSum}:${agg.maxTs}:${agg.timingSum}:${agg.upModelLenSum}:${auditAgg.cnt}:${auditAgg.tokSum}:${auditAgg.maxTs}:${wm.files}:${wm.offsetSum}`;
+  const raw = `${agg.cnt}:${agg.tokSum}:${agg.maxTs}:${agg.timingSum}:${agg.upModelLenSum}:${auditAgg.cnt}:${auditAgg.tokSum}:${auditAgg.maxTs}:${auditAgg.metaSum}:${aliasMeta?.len || 0}:${wm.files}:${wm.offsetSum}`;
   return crypto.createHash('sha1').update(raw).digest('hex').slice(0, 12);
 }
 
@@ -1798,7 +2607,7 @@ function getPreparedStatements(db) {
        ON CONFLICT(conv_id, step_index) DO UPDATE SET
          step_type = excluded.step_type,
          created_at_ms = excluded.created_at_ms,
-         model = excluded.model,
+         model = COALESCE(NULLIF(excluded.model, ''), step_ledger.model),
          input_tokens = excluded.input_tokens,
          cache_read_tokens = excluded.cache_read_tokens,
          output_tokens = excluded.output_tokens,
@@ -1808,33 +2617,64 @@ function getPreparedStatements(db) {
          status = COALESCE(excluded.status, step_ledger.status),
          error_text = COALESCE(excluded.error_text, step_ledger.error_text),
          ttft_ms = CASE
-           WHEN excluded.created_at_ms != step_ledger.created_at_ms
+           WHEN ABS(excluded.created_at_ms - step_ledger.created_at_ms) > 2000
              OR excluded.step_type != step_ledger.step_type
-             OR COALESCE(excluded.model, '') != COALESCE(step_ledger.model, '')
            THEN excluded.ttft_ms
            ELSE COALESCE(excluded.ttft_ms, step_ledger.ttft_ms)
          END,
          duration_ms = CASE
-           WHEN excluded.created_at_ms != step_ledger.created_at_ms
+           WHEN ABS(excluded.created_at_ms - step_ledger.created_at_ms) > 2000
              OR excluded.step_type != step_ledger.step_type
-             OR COALESCE(excluded.model, '') != COALESCE(step_ledger.model, '')
            THEN NULL
            ELSE step_ledger.duration_ms
          END,
          upstream_model = CASE
-           WHEN excluded.created_at_ms != step_ledger.created_at_ms
+           WHEN ABS(excluded.created_at_ms - step_ledger.created_at_ms) > 2000
              OR excluded.step_type != step_ledger.step_type
-             OR COALESCE(excluded.model, '') != COALESCE(step_ledger.model, '')
            THEN NULL
            ELSE step_ledger.upstream_model
          END,
          requested_model_label = CASE
-           WHEN excluded.created_at_ms != step_ledger.created_at_ms
+           WHEN ABS(excluded.created_at_ms - step_ledger.created_at_ms) > 2000
              OR excluded.step_type != step_ledger.step_type
-             OR COALESCE(excluded.model, '') != COALESCE(step_ledger.model, '')
            THEN NULL
            ELSE step_ledger.requested_model_label
          END`
+    ),
+    upsertDirectDbStep: db.prepare(
+      `INSERT INTO step_ledger (
+         conv_id, step_index, step_type, created_at_ms, model,
+         input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
+         content_chars, thinking_chars, duration_ms, status, error_text,
+         ttft_ms, thinking_tokens, upstream_model, requested_model_label
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(conv_id, step_index) DO UPDATE SET
+         step_type = excluded.step_type,
+         created_at_ms = CASE WHEN excluded.created_at_ms > 0 THEN excluded.created_at_ms ELSE step_ledger.created_at_ms END,
+         model = COALESCE(NULLIF(excluded.model, ''), step_ledger.model),
+         input_tokens = MAX(step_ledger.input_tokens, excluded.input_tokens),
+         cache_read_tokens = MAX(step_ledger.cache_read_tokens, excluded.cache_read_tokens),
+         output_tokens = MAX(step_ledger.output_tokens, excluded.output_tokens),
+         duration_ms = COALESCE(excluded.duration_ms, step_ledger.duration_ms),
+         status = COALESCE(excluded.status, step_ledger.status),
+         error_text = COALESCE(excluded.error_text, step_ledger.error_text),
+         ttft_ms = COALESCE(excluded.ttft_ms, step_ledger.ttft_ms),
+         thinking_tokens = COALESCE(excluded.thinking_tokens, step_ledger.thinking_tokens),
+         upstream_model = COALESCE(excluded.upstream_model, step_ledger.upstream_model),
+         requested_model_label = COALESCE(excluded.requested_model_label, step_ledger.requested_model_label)`
+    ),
+    selectConvDbWatermark: db.prepare(
+      `SELECT db_path, db_sig, max_step_idx FROM conv_db_watermarks WHERE conv_id = ?`
+    ),
+    upsertConvDbWatermark: db.prepare(
+      `INSERT INTO conv_db_watermarks (
+         conv_id, db_path, db_sig, max_step_idx, last_scan_ms
+       ) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(conv_id) DO UPDATE SET
+         db_path = excluded.db_path,
+         db_sig = excluded.db_sig,
+         max_step_idx = excluded.max_step_idx,
+         last_scan_ms = excluded.last_scan_ms`
     ),
     upsertWatermark: db.prepare(
       `INSERT INTO session_watermarks (
@@ -1881,8 +2721,9 @@ function getPreparedStatements(db) {
       `INSERT INTO safety_audit_ledger (
          event_key, conv_id, created_at_ms, stage, monitor_name, underlying_model,
          input_chars, output_chars, input_tokens, output_tokens,
-         ttft_ms, duration_ms, triggered, status, reason, error_text
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ttft_ms, duration_ms, triggered, status, reason, error_text,
+         severity, confidence, fallback, trigger_rule
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(event_key) DO UPDATE SET
          conv_id = CASE WHEN excluded.conv_id != '' THEN excluded.conv_id ELSE safety_audit_ledger.conv_id END,
          stage = excluded.stage,
@@ -1896,14 +2737,29 @@ function getPreparedStatements(db) {
          triggered = MAX(safety_audit_ledger.triggered, excluded.triggered),
          status = CASE WHEN excluded.status = 'error' THEN 'error' ELSE safety_audit_ledger.status END,
          reason = COALESCE(excluded.reason, safety_audit_ledger.reason),
-         error_text = COALESCE(excluded.error_text, safety_audit_ledger.error_text)`
+         error_text = COALESCE(excluded.error_text, safety_audit_ledger.error_text),
+         severity = MAX(safety_audit_ledger.severity, excluded.severity),
+         confidence = MAX(safety_audit_ledger.confidence, excluded.confidence),
+         fallback = MAX(safety_audit_ledger.fallback, excluded.fallback),
+         trigger_rule = COALESCE(excluded.trigger_rule, safety_audit_ledger.trigger_rule)`
     ),
   };
   PREPARED_STMTS_BY_DB.set(db, stmts);
   return stmts;
 }
 
-function scanDbWithConnection(db, transcripts, { flushPartial = false, conversationsDir = null, lsLogPath = '' } = {}) {
+function scanDbWithConnection(
+  db,
+  transcripts,
+  {
+    flushPartial = false,
+    conversationsDir = null,
+    convDbs = [],
+    lsLogPath = '',
+    discoverCliLogs = false,
+    cliBaseDir = '',
+  } = {}
+) {
   return (async () => {
     const {
       selectWatermark,
@@ -1912,6 +2768,9 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
       deleteRewoundTail,
       deleteConvMetrics,
       upsertStep,
+      upsertDirectDbStep,
+      selectConvDbWatermark,
+      upsertConvDbWatermark,
       upsertWatermark,
       upsertMeta,
     } = getPreparedStatements(db);
@@ -2014,6 +2873,80 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
       }
     }
 
+    if (Array.isArray(convDbs) && convDbs.length > 0) {
+      const transcriptConvSet = new Set(transcripts.map((t) => t.convId));
+      for (const item of convDbs) {
+        const prevWm = selectConvDbWatermark.get(item.convId);
+        if (prevWm && prevWm.db_sig === item.sig && prevWm.db_path === item.dbPath) {
+          continue;
+        }
+        const hasTranscript = transcriptConvSet.has(item.convId);
+        let minStepIdx = prevWm ? Number(prevWm.max_step_idx ?? -1) : -1;
+        if (hasTranscript) {
+          const maxLedger = Number(selectMaxStep.get(item.convId)?.max_idx ?? -1);
+          minStepIdx = Math.max(minStepIdx, maxLedger);
+        }
+
+        const direct = readConvDbDirectSteps(item.dbPath, item.convId, {
+          minStepIdx,
+          fallbackTsMs: item.mtimeMs,
+        });
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          let insertedCount = 0;
+          for (const r of direct.rows) {
+            upsertDirectDbStep.run(
+              r.conv_id,
+              r.step_index,
+              r.step_type,
+              r.created_at_ms,
+              r.model,
+              r.input_tokens,
+              r.cache_read_tokens,
+              r.output_tokens,
+              r.tool_calls_count,
+              r.content_chars,
+              r.thinking_chars,
+              r.duration_ms,
+              r.status,
+              r.error_text,
+              r.ttft_ms,
+              r.thinking_tokens,
+              r.upstream_model,
+              r.requested_model_label
+            );
+            insertedCount += 1;
+          }
+          if (!direct.hasInFlight) {
+            upsertConvDbWatermark.run(item.convId, item.dbPath, item.sig, direct.highWaterIdx, nowMs);
+          } else if (insertedCount > 0) {
+            upsertConvDbWatermark.run(item.convId, item.dbPath, '', direct.highWaterIdx, nowMs);
+          }
+          if (insertedCount > 0) {
+            recomputeConvMetrics(db, item.convId, {
+              conversationsDir,
+              convDbPathOverride: item.dbPath,
+            });
+            if (!changedConvSet.has(item.convId)) {
+              changedConvs.push(item.convId);
+              changedConvSet.add(item.convId);
+            }
+            updatedFiles += 1;
+            newSteps += insertedCount;
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error
+          }
+          throw err;
+        }
+      }
+    }
+
     if (conversationsDir && fs.existsSync(conversationsDir)) {
       const timingBackfillRow = db
         .prepare(`SELECT value FROM scan_meta WHERE key = 'conv_db_timing_backfill_v1'`)
@@ -2085,9 +3018,9 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
     }
 
     let auditRes = { updated: false, newEvents: 0 };
-    if (lsLogPath) {
+    if (lsLogPath || discoverCliLogs) {
       try {
-        auditRes = scanSafetyAuditLog(db, lsLogPath, { flushPartial, nowMs });
+        auditRes = scanSafetyAuditLogs(db, lsLogPath, { flushPartial, nowMs, discoverCliLogs, cliBaseDir });
       } catch {
         // Non-fatal safety audit log read error
       }
@@ -2132,6 +3065,10 @@ export async function scanOnce(brainDirOrOpts, cacheDbPathArg, options = {}) {
   let conversationsDir;
   let flushPartial = false;
   let lsLogPath = '';
+  let discoverCliLogs = false;
+  let cliBaseDir = '';
+  let discoverExtraRoots = false;
+  let extraConversationsDirs = [];
 
   if (brainDirOrOpts && typeof brainDirOrOpts === 'object') {
     const explicitBrain = Boolean(brainDirOrOpts.brainDir);
@@ -2147,6 +3084,18 @@ export async function scanOnce(brainDirOrOpts, cacheDbPathArg, options = {}) {
         : explicitBrain
           ? ''
           : resolveDefaultLsLogPath();
+    cliBaseDir = typeof brainDirOrOpts.cliBaseDir === 'string' ? brainDirOrOpts.cliBaseDir : '';
+    discoverCliLogs =
+      typeof brainDirOrOpts.discoverCliLogs === 'boolean'
+        ? brainDirOrOpts.discoverCliLogs
+        : Boolean(cliBaseDir) || (!explicitBrain && typeof brainDirOrOpts.lsLogPath !== 'string');
+    extraConversationsDirs = Array.isArray(brainDirOrOpts.extraConversationsDirs)
+      ? brainDirOrOpts.extraConversationsDirs.filter(Boolean)
+      : [];
+    discoverExtraRoots =
+      typeof brainDirOrOpts.discoverExtraRoots === 'boolean'
+        ? brainDirOrOpts.discoverExtraRoots
+        : !explicitBrain && !brainDirOrOpts.conversationsDir;
   } else {
     const explicitBrain = Boolean(brainDirOrOpts);
     brainDir = brainDirOrOpts || resolveDefaultBrainDir();
@@ -2161,12 +3110,37 @@ export async function scanOnce(brainDirOrOpts, cacheDbPathArg, options = {}) {
         : explicitBrain
           ? ''
           : resolveDefaultLsLogPath();
+    cliBaseDir = typeof options.cliBaseDir === 'string' ? options.cliBaseDir : '';
+    discoverCliLogs =
+      typeof options.discoverCliLogs === 'boolean'
+        ? options.discoverCliLogs
+        : Boolean(cliBaseDir) || (!explicitBrain && typeof options.lsLogPath !== 'string');
+    extraConversationsDirs = Array.isArray(options.extraConversationsDirs)
+      ? options.extraConversationsDirs.filter(Boolean)
+      : [];
+    discoverExtraRoots =
+      typeof options.discoverExtraRoots === 'boolean'
+        ? options.discoverExtraRoots
+        : !explicitBrain && !options.conversationsDir;
   }
 
+  const allConvDirs = [
+    ...(conversationsDir ? [conversationsDir] : []),
+    ...extraConversationsDirs,
+    ...(discoverExtraRoots ? resolveExtraConversationsDirs(conversationsDir) : []),
+  ];
   const transcripts = await discoverTranscripts(brainDir);
+  const convDbs = discoverConversationDbs(allConvDirs, { fullSweep: true });
   const db = openCacheDb(cacheDbPath);
   try {
-    return await scanDbWithConnection(db, transcripts, { flushPartial, conversationsDir, lsLogPath });
+    return await scanDbWithConnection(db, transcripts, {
+      flushPartial,
+      conversationsDir,
+      convDbs,
+      lsLogPath,
+      discoverCliLogs,
+      cliBaseDir,
+    });
   } finally {
     db.close();
   }
@@ -2189,10 +3163,17 @@ async function runWorkerMain() {
     typeof wData?.cacheDbPath === 'string' && wData.cacheDbPath
       ? path.resolve(wData.cacheDbPath)
       : resolveDefaultCacheDbPath();
-  const lsLogPath =
-    typeof wData?.lsLogPath === 'string'
-      ? wData.lsLogPath
-      : resolveDefaultLsLogPath();
+  const hasCustomLsLog = typeof wData?.lsLogPath === 'string';
+  const lsLogPath = hasCustomLsLog ? wData.lsLogPath : resolveDefaultLsLogPath();
+  const discoverCliLogs =
+    typeof wData?.discoverCliLogs === 'boolean' ? wData.discoverCliLogs : !hasCustomLsLog;
+  const discoverExtraRoots =
+    typeof wData?.discoverExtraRoots === 'boolean'
+      ? wData.discoverExtraRoots
+      : !(typeof wData?.brainDir === 'string' && wData.brainDir);
+  const extraConversationsDirs = Array.isArray(wData?.extraConversationsDirs)
+    ? wData.extraConversationsDirs.filter(Boolean)
+    : [];
   const rawInterval =
     wData?.scanIntervalMs !== undefined ? wData.scanIntervalMs : process.env.AGY_MONITOR_SCAN_INTERVAL_MS;
   const intervalMs = rawInterval === undefined ? 4000 : Number(rawInterval);
@@ -2211,6 +3192,7 @@ async function runWorkerMain() {
 
   const db = openCacheDb(cacheDbPath);
   const coldCache = new Map();
+  const coldDbCache = new Map();
   let scanTick = 0;
   let idleTicks = 0;
   let shuttingDown = false;
@@ -2243,12 +3225,29 @@ async function runWorkerMain() {
     inFlight = (async () => {
       try {
         scanTick += 1;
+        const fullSweep = Boolean(forceNotify) || scanTick === 1;
         const transcripts = await discoverTranscripts(brainDir, {
           coldCache,
           scanTick,
-          fullSweep: Boolean(forceNotify) || scanTick === 1,
+          fullSweep,
         });
-        const res = await scanDbWithConnection(db, transcripts, { flushPartial: false, conversationsDir, lsLogPath });
+        const allConvDirs = [
+          ...(conversationsDir ? [conversationsDir] : []),
+          ...extraConversationsDirs,
+          ...(discoverExtraRoots ? resolveExtraConversationsDirs(conversationsDir) : []),
+        ];
+        const convDbs = discoverConversationDbs(allConvDirs, {
+          coldCache: coldDbCache,
+          scanTick,
+          fullSweep,
+        });
+        const res = await scanDbWithConnection(db, transcripts, {
+          flushPartial: false,
+          conversationsDir,
+          convDbs,
+          lsLogPath,
+          discoverCliLogs,
+        });
         if (res.updatedFiles > 0 || res.etagChanged || forceNotify) {
           idleTicks = 0;
         } else {

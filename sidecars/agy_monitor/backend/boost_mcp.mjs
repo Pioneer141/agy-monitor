@@ -25,6 +25,7 @@ import {
   runReadDelta,
 } from './boost_tools.mjs';
 import { runReadSessionTool } from './session_handoff.mjs';
+import { createMcpBackgroundScanner } from './mcp_telemetry_daemon.mjs';
 
 const ERR_METHOD_NOT_FOUND = -32601;
 const ERR_INVALID_PARAMS = -32602;
@@ -701,8 +702,14 @@ async function runStdioServer() {
     path.join(selfDir, 'boost_tools.mjs'),
     path.join(selfDir, 'context_opt.mjs'),
     path.join(selfDir, 'session_handoff.mjs'),
+    path.join(selfDir, 'mcp_telemetry_daemon.mjs'),
+    path.join(selfDir, 'scan_worker.mjs'),
     path.join(selfDir, 'paths.mjs'),
   ];
+  const bgScanner =
+    process.env.AGY_DISABLE_MCP_BG_SCAN === '1'
+      ? null
+      : createMcpBackgroundScanner({ paths });
   const initialMtimes = new Map();
   for (const fp of watchedModuleFiles) {
     try {
@@ -743,6 +750,7 @@ async function runStdioServer() {
     initialized = true;
     lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     tryAttachWatcher();
+    bgScanner?.start();
     // Lightweight unref'd fallback poll: every 1.5s only while watcher is missing (e.g. dir not yet created);
     // once fs.watch is active, only run a stat-cached safety check every 4.5s (3 ticks).
     pollTimer = setInterval(() => {
@@ -763,6 +771,7 @@ async function runStdioServer() {
 
   const cleanupWatchers = () => {
     closed = true;
+    bgScanner?.stop();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (watcher) {

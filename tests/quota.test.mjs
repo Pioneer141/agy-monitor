@@ -318,12 +318,14 @@ test('official CLI statusLine bridge, priority over local LS RPC, and hard-stop 
 test('extractTierFromUserStatus prefers userTier over generic planInfo.planName and createQuotaClient attaches tier safely', async () => {
   const tier = extractTierFromUserStatus({
     userStatus: {
+      email: 'ProUser@Gmail.com',
       planStatus: { planInfo: { teamsTier: 'TEAMS_TIER_PRO', planName: 'Pro' } },
       userTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra', description: 'Google AI Ultra' },
     },
   });
   assert.equal(tier?.planTier, 'Google AI Ultra');
   assert.equal(tier?.rawTierId, 'g1-ultra-tier');
+  assert.equal(tier?.userEmail, 'prouser@gmail.com');
 
   const client = createQuotaClient({
     env: {
@@ -333,6 +335,7 @@ test('extractTierFromUserStatus prefers userTier over generic planInfo.planName 
     fetcher: async () => OFFICIAL_SAMPLE_PAYLOAD,
     userStatusFetcher: async () => ({
       userStatus: {
+        email: 'Ultra@Gmail.com',
         userTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra 20x' },
       },
     }),
@@ -340,6 +343,8 @@ test('extractTierFromUserStatus prefers userTier over generic planInfo.planName 
   const res = await client.getQuotaSummary({ force: true });
   assert.equal(res.ok, true);
   assert.equal(res.planTier, 'Google AI Ultra 20x');
+  assert.equal(res.userEmail, 'ultra@gmail.com');
+  assert.equal(client.getCachedUserEmail(), 'ultra@gmail.com');
 
   // Optional userStatusFetcher errors must never break quota retrieval
   const resilientClient = createQuotaClient({

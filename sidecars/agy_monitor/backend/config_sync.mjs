@@ -574,7 +574,16 @@ export async function listKnownModels(paths, observedModels = []) {
   if (Array.isArray(observedModels)) {
     for (const item of observedModels) {
       const id = typeof item === 'string' ? item.trim() : String(item?.id || item?.model || '').trim();
-      if (!id || id === '__unrecorded__' || id === '__safety_audit__' || PLACEHOLDER_MODEL_RE.test(id) || byId.has(id)) continue;
+      if (
+        !id ||
+        id === '__unrecorded__' ||
+        id === '__safety_audit__' ||
+        id.startsWith('safety-') ||
+        PLACEHOLDER_MODEL_RE.test(id) ||
+        byId.has(id)
+      ) {
+        continue;
+      }
       const inferred = inferProviderAndTier(id);
       byId.set(id, {
         id,

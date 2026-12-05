@@ -4,28 +4,212 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { estimateTokens } from './presets_builtin.mjs';
+import {
+  SAFETY_AUDIT_MODEL_ID,
+  SAFETY_AUDIT_MODEL_PREFIX,
+  isSafetyAuditModelId,
+  resolveSafetyModelDisplayId,
+} from './scan_worker.mjs';
 
 const DAY_MS = 24 * 3600 * 1000;
 const BASE_SYSTEM_ESTIMATE = 12800;
-export const SAFETY_AUDIT_MODEL_ID = '__safety_audit__';
+export { SAFETY_AUDIT_MODEL_ID, SAFETY_AUDIT_MODEL_PREFIX, isSafetyAuditModelId, resolveSafetyModelDisplayId };
 
-const MODEL_API_PRICING_PER_1M = [
-  { match: 'flash', uncached: 0.30, cacheRead: 0.03, output: 2.50 },
-  { match: 'opus', uncached: 5.00, cacheRead: 0.50, output: 25.00 },
-  { match: 'sonnet', uncached: 3.00, cacheRead: 0.30, output: 15.00 },
-  { match: 'hydrogen', uncached: 1.50, cacheRead: 0.15, output: 12.00 },
-  { match: 'argon', uncached: 1.25, cacheRead: 0.125, output: 10.00 },
-];
+export const PRICING_PHASE_DEC_2026_MS = Date.UTC(2026, 11, 1);
+const PRICING_PHASE_JAN_2027_MS = Date.UTC(2027, 0, 1);
 
-export function estimateModelCostUsd(modelId, uncachedInput, cacheRead, output) {
-  const lower = String(modelId || '').toLowerCase();
-  let rates = { uncached: 1.25, cacheRead: 0.125, output: 10.0 };
-  for (const entry of MODEL_API_PRICING_PER_1M) {
-    if (lower.includes(entry.match)) {
-      rates = entry;
-      break;
-    }
+const DEFAULT_MODEL_RATES = { uncached: 1.25, cacheRead: 0.125, output: 10.0 };
+
+export function resolveModelPricingRates(modelId, atMs = 0) {
+  const lower = String(modelId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^safety-/, '')
+    .replace(/_/g, '-');
+  if (!lower) return DEFAULT_MODEL_RATES;
+  const ts = Number(atMs) || 0;
+
+  // Claude 5.x / 4.x family (most specific first)
+  if (lower.includes('fable-5-2') || lower.includes('fable-5.2')) {
+    return { uncached: 8.0, cacheRead: 0.2, output: 40.0 };
   }
+  if (lower.includes('fable-5-1') || lower.includes('fable-5.1')) {
+    return { uncached: 10.0, cacheRead: 0.25, output: 50.0 };
+  }
+  if (lower.includes('fable')) {
+    return { uncached: 10.0, cacheRead: 1.0, output: 50.0 };
+  }
+  if (lower.includes('opus-5-5') || lower.includes('opus-5.5')) {
+    return { uncached: 4.0, cacheRead: 0.2, output: 20.0 };
+  }
+  if (lower.includes('opus')) {
+    return { uncached: 5.0, cacheRead: 0.5, output: 25.0 };
+  }
+  if (lower.includes('sonnet-5-5') || lower.includes('sonnet-5.5')) {
+    return { uncached: 2.0, cacheRead: 0.1, output: 10.0 };
+  }
+  if (lower.includes('sonnet-5')) {
+    return { uncached: 2.0, cacheRead: 0.2, output: 10.0 };
+  }
+  if (lower.includes('sonnet')) {
+    return { uncached: 3.0, cacheRead: 0.3, output: 15.0 };
+  }
+  if (lower.includes('haiku-5-5') || lower.includes('haiku-5.5')) {
+    return { uncached: 0.1, cacheRead: 0.01, output: 0.5 };
+  }
+  if (lower.includes('haiku')) {
+    return { uncached: 1.0, cacheRead: 0.1, output: 5.0 };
+  }
+
+  // Gemini 4 family & Orchestrators
+  if (lower.includes('neon')) {
+    return { uncached: 3.0, cacheRead: 0.15, output: 15.0 };
+  }
+  if (
+    lower.includes('carbon') ||
+    lower.includes('argon') ||
+    lower.includes('gemini-pro-orchestrator')
+  ) {
+    if (ts > 0 && ts < PRICING_PHASE_DEC_2026_MS) {
+      return { uncached: 2.0, cacheRead: 0.1, output: 10.0 };
+    }
+    return { uncached: 4.0, cacheRead: 0.2, output: 20.0 };
+  }
+  if (lower.includes('hydrogen') || lower.includes('gemini-flash-worker-agy')) {
+    return { uncached: 1.5, cacheRead: 0.075, output: 7.5 };
+  }
+  if (lower.includes('helix')) {
+    return { uncached: 0.3, cacheRead: 0.015, output: 2.5 };
+  }
+
+  // Gemini 3.x / 2.5 family
+  if (
+    lower.includes('3.8-flash') ||
+    lower.includes('3-8-flash') ||
+    lower.includes('3.7-flash') ||
+    lower.includes('3-7-flash') ||
+    lower.includes('3.6-flash') ||
+    lower.includes('3-6-flash')
+  ) {
+    if (lower.includes('-low')) {
+      return { uncached: 0.3, cacheRead: 0.03, output: 2.5 };
+    }
+    if (ts >= PRICING_PHASE_JAN_2027_MS) {
+      return { uncached: 1.5, cacheRead: 0.15, output: 7.5 };
+    }
+    return { uncached: 0.75, cacheRead: 0.075, output: 3.75 };
+  }
+  if (
+    lower.includes('3.5-flash-lite') ||
+    lower.includes('3-5-flash-lite') ||
+    lower.includes('flash-3.5-lite') ||
+    lower.includes('3.5-flash-extra-low')
+  ) {
+    return { uncached: 0.3, cacheRead: 0.03, output: 2.5 };
+  }
+  if (
+    lower.includes('3.5-flash') ||
+    lower.includes('3-5-flash') ||
+    lower.includes('3-flash-a') ||
+    lower.includes('3-flash-b') ||
+    lower.includes('3-flash-d') ||
+    lower.includes('3-flash-agent')
+  ) {
+    return { uncached: 1.5, cacheRead: 0.15, output: 9.0 };
+  }
+  if (lower.includes('3.1-flash-lite') || lower.includes('3-1-flash-lite')) {
+    return { uncached: 0.25, cacheRead: 0.025, output: 1.5 };
+  }
+  if (
+    lower.includes('3.1-pro') ||
+    lower.includes('3-1-pro') ||
+    lower.includes('3-pro') ||
+    lower.includes('gemini-pro-default') ||
+    lower.includes('gemini-pro-agent') ||
+    lower.includes('gemini-pro-b')
+  ) {
+    return { uncached: 2.0, cacheRead: 0.2, output: 12.0 };
+  }
+  if (
+    lower.includes('3.1-flash') ||
+    lower.includes('3-1-flash') ||
+    lower.includes('3-flash')
+  ) {
+    return { uncached: 0.5, cacheRead: 0.05, output: 3.0 };
+  }
+  if (lower.includes('2.5-flash-lite') || lower.includes('2-5-flash-lite')) {
+    return { uncached: 0.1, cacheRead: 0.01, output: 0.4 };
+  }
+  if (lower.includes('2.5-flash') || lower.includes('2-5-flash')) {
+    return { uncached: 0.3, cacheRead: 0.03, output: 2.5 };
+  }
+  if (lower.includes('2.5-pro') || lower.includes('2-5-pro')) {
+    return { uncached: 1.25, cacheRead: 0.125, output: 10.0 };
+  }
+  if (lower.includes('flash')) {
+    return { uncached: 0.3, cacheRead: 0.03, output: 2.5 };
+  }
+
+  // GPT / OpenAI family
+  if (lower.includes('gpt-6-astra')) return { uncached: 10.0, cacheRead: 1.0, output: 50.0 };
+  if (lower.includes('gpt-6.1-sol') || lower.includes('gpt-6-1-sol')) {
+    return { uncached: 2.0, cacheRead: 0.1, output: 10.0 };
+  }
+  if (lower.includes('gpt-6.1-terra') || lower.includes('gpt-6-1-terra')) {
+    return { uncached: 1.0, cacheRead: 0.05, output: 5.0 };
+  }
+  if (lower.includes('gpt-6-sol')) return { uncached: 2.0, cacheRead: 0.2, output: 10.0 };
+  if (lower.includes('gpt-6-luna')) return { uncached: 0.1, cacheRead: 0.01, output: 0.5 };
+  if (lower.includes('gpt-5.6-terra') || lower.includes('gpt-5-6-terra')) {
+    return { uncached: 2.0, cacheRead: 0.2, output: 12.0 };
+  }
+  if (lower.includes('gpt-5.6-luna') || lower.includes('gpt-5-6-luna')) {
+    return { uncached: 0.2, cacheRead: 0.02, output: 1.2 };
+  }
+  if (lower.includes('gpt-5.6') || lower.includes('gpt-5-6')) {
+    return { uncached: 4.0, cacheRead: 0.4, output: 20.0 };
+  }
+  if (lower.includes('gpt-5.5') || lower.includes('gpt-5-5')) {
+    return { uncached: 5.0, cacheRead: 0.5, output: 30.0 };
+  }
+  if (lower.includes('gpt-5.4-mini') || lower.includes('gpt-5-4-mini')) {
+    return { uncached: 0.75, cacheRead: 0.075, output: 4.5 };
+  }
+  if (lower.includes('gpt-5.4-nano') || lower.includes('gpt-5-4-nano')) {
+    return { uncached: 0.2, cacheRead: 0.02, output: 1.25 };
+  }
+  if (lower.includes('gpt-5.4') || lower.includes('gpt-5-4')) {
+    return { uncached: 2.5, cacheRead: 0.25, output: 15.0 };
+  }
+  if (
+    lower.includes('gpt-5.3') ||
+    lower.includes('gpt-5-3') ||
+    lower.includes('gpt-5.2') ||
+    lower.includes('gpt-5-2')
+  ) {
+    return { uncached: 1.75, cacheRead: 0.175, output: 14.0 };
+  }
+  if (lower.includes('gpt-5-mini')) return { uncached: 0.25, cacheRead: 0.025, output: 2.0 };
+  if (lower.includes('gpt-5-nano')) return { uncached: 0.05, cacheRead: 0.005, output: 0.4 };
+  if (lower.includes('gpt-5')) return { uncached: 1.25, cacheRead: 0.125, output: 10.0 };
+  if (lower.includes('gpt-oss')) return { uncached: 0.8, cacheRead: 0.1, output: 2.4 };
+  if (lower.includes('gpt-4.1-mini') || lower.includes('gpt-4-1-mini')) {
+    return { uncached: 0.4, cacheRead: 0.1, output: 1.6 };
+  }
+  if (lower.includes('gpt-4.1') || lower.includes('gpt-4-1')) {
+    return { uncached: 2.0, cacheRead: 0.5, output: 8.0 };
+  }
+  if (lower.includes('gpt-4o-mini')) return { uncached: 0.15, cacheRead: 0.075, output: 0.6 };
+  if (lower.includes('gpt-4o')) return { uncached: 2.5, cacheRead: 1.25, output: 10.0 };
+  if (lower.includes('o4-mini')) return { uncached: 1.1, cacheRead: 0.275, output: 4.4 };
+  if (lower.includes('o3-mini')) return { uncached: 1.1, cacheRead: 0.55, output: 4.4 };
+  if (lower === 'o3' || lower.startsWith('o3-')) return { uncached: 2.0, cacheRead: 0.5, output: 8.0 };
+
+  return DEFAULT_MODEL_RATES;
+}
+
+export function estimateModelCostUsd(modelId, uncachedInput, cacheRead, output, opts = {}) {
+  const rates = resolveModelPricingRates(modelId, opts?.atMs || 0);
   const cost =
     (Math.max(0, uncachedInput) * rates.uncached +
       Math.max(0, cacheRead) * rates.cacheRead +
@@ -35,13 +219,13 @@ export function estimateModelCostUsd(modelId, uncachedInput, cacheRead, output) 
 }
 
 export function estimateSafetyAuditCostUsd(stage, underlyingModel, inputTokens, outputTokens) {
-  const raw = String(underlyingModel || '').trim().toLowerCase();
-  const hasKnownTier = MODEL_API_PRICING_PER_1M.some((entry) => raw.includes(entry.match));
-  const pricingKey = hasKnownTier
-    ? raw
-    : Number(stage) === 3
-      ? 'gemini-4-hydrogen-sonar'
-      : 'flash-lite';
+  const raw = String(underlyingModel || '').trim();
+  const pricingKey =
+    raw && resolveModelPricingRates(raw) !== DEFAULT_MODEL_RATES
+      ? raw
+      : Number(stage) === 3
+        ? 'gemini-4-hydrogen-sonar'
+        : 'flash-lite';
   return estimateModelCostUsd(pricingKey, inputTokens, 0, outputTokens);
 }
 
@@ -198,12 +382,14 @@ const rulesTokenCache = new Map();
 const schemaHasUpstreamCache = new Map();
 const schemaHasStepUpstreamCache = new Map();
 const schemaHasSafetyAuditCache = new Map();
+const schemaHasSafetyExtraColsCache = new Map();
 
 export function clearTelemetryTransientCaches() {
   rulesTokenCache.clear();
   schemaHasUpstreamCache.clear();
   schemaHasStepUpstreamCache.clear();
   schemaHasSafetyAuditCache.clear();
+  schemaHasSafetyExtraColsCache.clear();
 }
 
 function dbHasSafetyAuditTable(db, cacheDbPath) {
@@ -219,6 +405,35 @@ function dbHasSafetyAuditTable(db, cacheDbPath) {
     schemaHasSafetyAuditCache.set(cacheDbPath, true);
   }
   return has;
+}
+
+function dbHasSafetyAuditExtraCols(db, cacheDbPath) {
+  if (cacheDbPath && schemaHasSafetyExtraColsCache.has(cacheDbPath)) {
+    return schemaHasSafetyExtraColsCache.get(cacheDbPath);
+  }
+  const cols = new Set(
+    db
+      .prepare(`PRAGMA table_info(safety_audit_ledger)`)
+      .all()
+      .map((c) => String(c.name || '').toLowerCase())
+  );
+  const has = cols.has('severity') && cols.has('fallback') && cols.has('trigger_rule');
+  if (cacheDbPath && has) {
+    if (schemaHasSafetyExtraColsCache.size > 16) schemaHasSafetyExtraColsCache.clear();
+    schemaHasSafetyExtraColsCache.set(cacheDbPath, true);
+  }
+  return has;
+}
+
+function readAuditModelAliases(db) {
+  try {
+    const row = db.prepare(`SELECT value FROM scan_meta WHERE key = 'audit_model_aliases'`).get();
+    if (!row?.value) return null;
+    const parsed = JSON.parse(String(row.value));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function dbHasUpstreamModelCols(db, cacheDbPath) {
@@ -424,6 +639,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
           const usageSql =
             scope === 'current' && targetConvId
               ? `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                        CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
@@ -431,55 +647,88 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
                  WHERE step_type = 'PLANNER_RESPONSE'
                    AND conv_id = ?
                    AND created_at_ms >= ?
-                 GROUP BY modelKey`
+                 GROUP BY modelKey, phaseBucket`
               : `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                        CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
                  FROM step_ledger
                  WHERE step_type = 'PLANNER_RESPONSE'
                    AND created_at_ms >= ?
-                 GROUP BY modelKey`;
+                 GROUP BY modelKey, phaseBucket`;
 
           const usageRows =
             scope === 'current' && targetConvId
-              ? db.prepare(usageSql).all(targetConvId, sinceMs)
-              : db.prepare(usageSql).all(sinceMs);
+              ? db.prepare(usageSql).all(PRICING_PHASE_DEC_2026_MS, targetConvId, sinceMs)
+              : db.prepare(usageSql).all(PRICING_PHASE_DEC_2026_MS, sinceMs);
 
-          tokenModels = usageRows
-            .map((r) => {
-              const modelName = r.modelKey;
-              const isUnrecorded = modelName === '__unrecorded__';
-              const uncachedInput = Number(r.uncachedInput || 0);
-              const cacheRead = Number(r.cacheRead || 0);
-              const output = Number(r.output || 0);
-              const totalTokens = uncachedInput + cacheRead + output;
-              const totalIn = uncachedInput + cacheRead;
-              const cacheHitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
-              const estimatedCostUsd = isUnrecorded
-                ? null
-                : estimateModelCostUsd(modelName, uncachedInput, cacheRead, output);
-              return {
+          const modelAccMap = new Map();
+          for (const r of usageRows) {
+            const modelName = r.modelKey;
+            const isUnrecorded = modelName === '__unrecorded__';
+            const uncachedInput = Number(r.uncachedInput || 0);
+            const cacheRead = Number(r.cacheRead || 0);
+            const output = Number(r.output || 0);
+            const phaseAtMs =
+              Number(r.phaseBucket) === 0 ? PRICING_PHASE_DEC_2026_MS - 1 : PRICING_PHASE_DEC_2026_MS;
+            const partCost = isUnrecorded
+              ? 0
+              : estimateModelCostUsd(modelName, uncachedInput, cacheRead, output, { atMs: phaseAtMs });
+            let acc = modelAccMap.get(modelName);
+            if (!acc) {
+              acc = {
                 model: modelName,
+                isUnrecorded,
+                uncachedInput: 0,
+                cacheRead: 0,
+                output: 0,
+                costUsd: 0,
+              };
+              modelAccMap.set(modelName, acc);
+            }
+            acc.uncachedInput += uncachedInput;
+            acc.cacheRead += cacheRead;
+            acc.output += output;
+            acc.costUsd += partCost;
+          }
+
+          tokenModels = Array.from(modelAccMap.values())
+            .map((acc) => {
+              const totalTokens = acc.uncachedInput + acc.cacheRead + acc.output;
+              const totalIn = acc.uncachedInput + acc.cacheRead;
+              const cacheHitPct = totalIn > 0 ? Math.round((acc.cacheRead / totalIn) * 100) : 0;
+              return {
+                model: acc.model,
                 totalTokens,
-                estimatedCostUsd,
-                isUnpriced: isUnrecorded,
-                uncachedInput,
-                cacheRead,
-                output,
+                estimatedCostUsd: acc.isUnrecorded ? null : Number(acc.costUsd.toFixed(4)),
+                isUnpriced: acc.isUnrecorded,
+                uncachedInput: acc.uncachedInput,
+                cacheRead: acc.cacheRead,
+                output: acc.output,
                 cacheHitPct,
               };
             })
             .sort((a, b) => b.totalTokens - a.totalTokens);
 
           if (dbHasSafetyAuditTable(db, cacheDbPath)) {
+            const hasExtraCols = dbHasSafetyAuditExtraCols(db, cacheDbPath);
+            const auditAliases = readAuditModelAliases(db);
+            const extraAggSelect = hasExtraCols
+              ? `SUM(CASE WHEN fallback != 0 THEN 1 ELSE 0 END) AS fallbackCalls,
+                 COALESCE(MAX(severity), 0) AS maxSeverity,`
+              : `0 AS fallbackCalls,
+                 0 AS maxSeverity,`;
             const auditSql =
               scope === 'current' && targetConvId
                 ? `SELECT stage,
+                          monitor_name,
                           underlying_model,
                           COUNT(*) AS calls,
                           SUM(CASE WHEN triggered != 0 THEN 1 ELSE 0 END) AS triggeredCalls,
                           SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errorCalls,
+                          ${extraAggSelect}
+                          COALESCE(SUM(duration_ms), 0) AS blockedMs,
                           COALESCE(SUM(input_chars), 0) AS inputChars,
                           COALESCE(SUM(output_chars), 0) AS outputChars,
                           COALESCE(SUM(input_tokens), 0) AS inputTokens,
@@ -487,89 +736,120 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
                    FROM safety_audit_ledger
                    WHERE conv_id = ?
                      AND created_at_ms >= ?
-                   GROUP BY stage, underlying_model`
+                   GROUP BY stage, monitor_name, underlying_model`
                 : `SELECT stage,
+                          monitor_name,
                           underlying_model,
                           COUNT(*) AS calls,
                           SUM(CASE WHEN triggered != 0 THEN 1 ELSE 0 END) AS triggeredCalls,
                           SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errorCalls,
+                          ${extraAggSelect}
+                          COALESCE(SUM(duration_ms), 0) AS blockedMs,
                           COALESCE(SUM(input_chars), 0) AS inputChars,
                           COALESCE(SUM(output_chars), 0) AS outputChars,
                           COALESCE(SUM(input_tokens), 0) AS inputTokens,
                           COALESCE(SUM(output_tokens), 0) AS outputTokens
                    FROM safety_audit_ledger
                    WHERE created_at_ms >= ?
-                   GROUP BY stage, underlying_model`;
+                   GROUP BY stage, monitor_name, underlying_model`;
             const auditRows =
               scope === 'current' && targetConvId
                 ? db.prepare(auditSql).all(targetConvId, sinceMs)
                 : db.prepare(auditSql).all(sinceMs);
 
             if (auditRows.length > 0) {
-              let auditCalls = 0;
-              let auditIn = 0;
-              let auditOut = 0;
-              let auditCostUsd = 0;
-              const auditMeta = {
-                calls: 0,
-                stage2Calls: 0,
-                stage2Tokens: 0,
-                stage2Chars: 0,
-                stage2CostUsd: 0,
-                stage3Calls: 0,
-                stage3Tokens: 0,
-                stage3Chars: 0,
-                stage3CostUsd: 0,
-                triggeredCalls: 0,
-                errorCalls: 0,
-                totalInputChars: 0,
-                totalOutputChars: 0,
-              };
+              const bySafetyModel = new Map();
               for (const ar of auditRows) {
                 const stg = Number(ar.stage || 2);
                 const calls = Number(ar.calls || 0);
+                if (calls <= 0) continue;
                 const inTok = Math.max(0, Number(ar.inputTokens || 0));
                 const outTok = Math.max(0, Number(ar.outputTokens || 0));
                 const inChars = Math.max(0, Number(ar.inputChars || 0));
                 const outChars = Math.max(0, Number(ar.outputChars || 0));
-                const rowCost = estimateSafetyAuditCostUsd(stg, ar.underlying_model, inTok, outTok);
-                auditCalls += calls;
-                auditIn += inTok;
-                auditOut += outTok;
-                auditCostUsd += rowCost;
-                auditMeta.calls += calls;
-                auditMeta.triggeredCalls += Number(ar.triggeredCalls || 0);
-                auditMeta.errorCalls += Number(ar.errorCalls || 0);
-                auditMeta.totalInputChars += inChars;
-                auditMeta.totalOutputChars += outChars;
-                if (stg === 3) {
-                  auditMeta.stage3Calls += calls;
-                  auditMeta.stage3Tokens += inTok + outTok;
-                  auditMeta.stage3Chars += inChars + outChars;
-                  auditMeta.stage3CostUsd = Number((auditMeta.stage3CostUsd + rowCost).toFixed(4));
-                } else {
-                  auditMeta.stage2Calls += calls;
-                  auditMeta.stage2Tokens += inTok + outTok;
-                  auditMeta.stage2Chars += inChars + outChars;
-                  auditMeta.stage2CostUsd = Number((auditMeta.stage2CostUsd + rowCost).toFixed(4));
+                const resolved = resolveSafetyModelDisplayId(
+                  ar.underlying_model,
+                  ar.monitor_name,
+                  auditAliases
+                );
+                const refCost = estimateSafetyAuditCostUsd(
+                  stg,
+                  resolved.resolvedModel || ar.underlying_model,
+                  inTok,
+                  outTok
+                );
+                let acc = bySafetyModel.get(resolved.safetyModelId);
+                if (!acc) {
+                  acc = {
+                    safetyModelId: resolved.safetyModelId,
+                    resolvedModel: resolved.resolvedModel,
+                    rawModel: resolved.rawModel,
+                    monitorName: String(ar.monitor_name || ''),
+                    stage: stg,
+                    calls: 0,
+                    triggeredCalls: 0,
+                    fallbackCalls: 0,
+                    errorCalls: 0,
+                    maxSeverity: 0,
+                    blockedMs: 0,
+                    inputChars: 0,
+                    outputChars: 0,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    refCostUsd: 0,
+                  };
+                  bySafetyModel.set(resolved.safetyModelId, acc);
                 }
+                if (stg > acc.stage) acc.stage = stg;
+                acc.calls += calls;
+                acc.triggeredCalls += Number(ar.triggeredCalls || 0);
+                acc.fallbackCalls += Number(ar.fallbackCalls || 0);
+                acc.errorCalls += Number(ar.errorCalls || 0);
+                acc.maxSeverity = Math.max(acc.maxSeverity, Number(ar.maxSeverity || 0));
+                acc.blockedMs += Math.max(0, Number(ar.blockedMs || 0));
+                acc.inputChars += inChars;
+                acc.outputChars += outChars;
+                acc.inputTokens += inTok;
+                acc.outputTokens += outTok;
+                acc.refCostUsd += refCost;
               }
-              if (auditCalls > 0) {
+
+              for (const acc of bySafetyModel.values()) {
+                if (acc.calls <= 0) continue;
                 tokenModels.push({
-                  model: SAFETY_AUDIT_MODEL_ID,
-                  totalTokens: auditIn + auditOut,
-                  estimatedCostUsd: Number(auditCostUsd.toFixed(4)),
-                  isUnpriced: false,
+                  model: acc.safetyModelId,
+                  totalTokens: acc.inputTokens + acc.outputTokens,
+                  estimatedCostUsd: null,
+                  isUnpriced: true,
                   isEstimated: true,
                   isSafetyAudit: true,
-                  uncachedInput: auditIn,
+                  uncachedInput: acc.inputTokens,
                   cacheRead: 0,
-                  output: auditOut,
+                  output: acc.outputTokens,
                   cacheHitPct: 0,
-                  auditMeta,
+                  auditMeta: {
+                    calls: acc.calls,
+                    stage: acc.stage,
+                    rawModel: acc.rawModel,
+                    resolvedModel: acc.resolvedModel,
+                    monitorName: acc.monitorName,
+                    triggeredCalls: acc.triggeredCalls,
+                    fallbackCalls: acc.fallbackCalls,
+                    errorCalls: acc.errorCalls,
+                    maxSeverity: acc.maxSeverity,
+                    blockedMs: acc.blockedMs,
+                    avgDurationMs: acc.calls > 0 ? Math.round(acc.blockedMs / acc.calls) : 0,
+                    inputChars: acc.inputChars,
+                    outputChars: acc.outputChars,
+                    estInputLower: Math.round(acc.inputChars / 4),
+                    estInputUpper: Math.round(acc.inputChars / 3),
+                    estOutputLower: Math.round(acc.outputChars / 4),
+                    estOutputUpper: Math.round(acc.outputChars / 3),
+                    estimatedRefCostUsd: Number(acc.refCostUsd.toFixed(4)),
+                  },
                 });
-                tokenModels.sort((a, b) => b.totalTokens - a.totalTokens);
               }
+              tokenModels.sort((a, b) => b.totalTokens - a.totalTokens);
             }
           }
         }
@@ -953,25 +1233,48 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       .map((r) => ({ id: String(r.modelKey), calls: Number(r.calls || 0) }));
 
     const hasSafetyAudit = dbHasSafetyAuditTable(db, cacheDbPath);
+    const hasSafetyExtraCols = hasSafetyAudit && dbHasSafetyAuditExtraCols(db, cacheDbPath);
+    const auditAliases = hasSafetyAudit ? readAuditModelAliases(db) : null;
     const auditScopeWhere = [`created_at_ms >= ?`];
     const auditScopeParams = [sinceMs];
     if (scope === 'current') {
       auditScopeWhere.push(`conv_id = ?`);
       auditScopeParams.push(convId);
     }
+    const auditPairsByDisplayId = new Map();
     if (hasSafetyAudit) {
-      const auditCountRow = db
-        .prepare(`SELECT COUNT(*) AS calls FROM safety_audit_ledger WHERE ${auditScopeWhere.join(' AND ')}`)
-        .get(...auditScopeParams);
-      const auditTotalCalls = Number(auditCountRow?.calls || 0);
-      if (auditTotalCalls > 0) {
-        models.push({ id: SAFETY_AUDIT_MODEL_ID, calls: auditTotalCalls });
+      const auditModelRows = db
+        .prepare(
+          `SELECT monitor_name, underlying_model, COUNT(*) AS calls
+           FROM safety_audit_ledger
+           WHERE ${auditScopeWhere.join(' AND ')}
+           GROUP BY monitor_name, underlying_model`
+        )
+        .all(...auditScopeParams);
+      const callsBySafetyId = new Map();
+      for (const r of auditModelRows) {
+        const mon = String(r.monitor_name || '');
+        const rawM = String(r.underlying_model || '');
+        const calls = Number(r.calls || 0);
+        if (calls <= 0) continue;
+        const { safetyModelId } = resolveSafetyModelDisplayId(rawM, mon, auditAliases);
+        callsBySafetyId.set(safetyModelId, (callsBySafetyId.get(safetyModelId) || 0) + calls);
+        if (!auditPairsByDisplayId.has(safetyModelId)) {
+          auditPairsByDisplayId.set(safetyModelId, []);
+        }
+        auditPairsByDisplayId.get(safetyModelId).push({ mon, rawM });
+      }
+      if (callsBySafetyId.size > 0) {
+        for (const [sid, calls] of callsBySafetyId.entries()) {
+          models.push({ id: sid, calls });
+        }
         models.sort((a, b) => b.calls - a.calls);
       }
     }
 
-    const includeStepRows = modelFilter !== SAFETY_AUDIT_MODEL_ID;
-    const includeAuditRows = hasSafetyAudit && (!modelFilter || modelFilter === SAFETY_AUDIT_MODEL_ID);
+    const isFilteringSafety = isSafetyAuditModelId(modelFilter);
+    const includeStepRows = !isFilteringSafety;
+    let includeAuditRows = hasSafetyAudit && (!modelFilter || isFilteringSafety);
 
     // 2. Filtered predicates
     const whereParts = [...scopeWhere];
@@ -1000,6 +1303,19 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       auditWhereParts.push(`status = 'ok'`);
     } else if (statusFilter === 'error') {
       auditWhereParts.push(`status != 'ok'`);
+    }
+    if (includeAuditRows && isFilteringSafety && modelFilter !== SAFETY_AUDIT_MODEL_ID) {
+      const matchedPairs = auditPairsByDisplayId.get(modelFilter) || [];
+      if (matchedPairs.length === 0) {
+        includeAuditRows = false;
+      } else {
+        const pairExprs = [];
+        for (const p of matchedPairs) {
+          pairExprs.push(`(monitor_name = ? AND underlying_model = ?)`);
+          auditParams.push(p.mon, p.rawM);
+        }
+        auditWhereParts.push(`(${pairExprs.join(' OR ')})`);
+      }
     }
     const auditWhereSql = auditWhereParts.join(' AND ');
 
@@ -1033,15 +1349,16 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       const costRows = db
         .prepare(
           `SELECT COALESCE(${reqEffectiveModelExpr}, '__unrecorded__') AS modelKey,
+                  CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
                   step_type,
                   COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
                   COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
                   COALESCE(SUM(output_tokens), 0) AS sumOutput
            FROM step_ledger
            WHERE ${whereSql}
-           GROUP BY modelKey, step_type`
+           GROUP BY modelKey, phaseBucket, step_type`
         )
-        .all(...params);
+        .all(PRICING_PHASE_DEC_2026_MS, ...params);
 
       for (const cr of costRows) {
         const mKey = String(cr.modelKey || '');
@@ -1052,7 +1369,9 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         if (!mKey || mKey === '__unrecorded__') {
           hasUnpriced = true;
         } else {
-          estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+          const phaseAtMs =
+            Number(cr.phaseBucket) === 0 ? PRICING_PHASE_DEC_2026_MS - 1 : PRICING_PHASE_DEC_2026_MS;
+          estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out, { atMs: phaseAtMs });
         }
       }
 
@@ -1082,25 +1401,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         )
         .get(...auditParams);
 
-      const auditCostRows = db
-        .prepare(
-          `SELECT stage,
-                  underlying_model,
-                  COALESCE(SUM(input_tokens), 0) AS sumIn,
-                  COALESCE(SUM(output_tokens), 0) AS sumOut
-           FROM safety_audit_ledger
-           WHERE ${auditWhereSql}
-           GROUP BY stage, underlying_model`
-        )
-        .all(...auditParams);
-
-      for (const acr of auditCostRows) {
-        const aIn = Number(acr.sumIn || 0);
-        const aOut = Number(acr.sumOut || 0);
-        if (aIn === 0 && aOut === 0) continue;
-        estimatedCostUsd += estimateSafetyAuditCostUsd(acr.stage, acr.underlying_model, aIn, aOut);
-      }
-
+      // Option B: safety audit token estimates do NOT pollute summary.estimatedCostUsd or summary.hasUnpriced
       totalCount += Number(auditAggRow?.totalCount || 0);
       errorCount += Number(auditAggRow?.errorCount || 0);
       uncachedInput += Number(auditAggRow?.sumIn || 0);
@@ -1161,7 +1462,9 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       if (totalIn === 0 && out === 0) {
         costUsd = rowStatus === 'error' ? 0 : null;
       } else if (effectiveModel) {
-        costUsd = estimateModelCostUsd(effectiveModel, uIn, cRead, out);
+        costUsd = estimateModelCostUsd(effectiveModel, uIn, cRead, out, {
+          atMs: Number(r.created_at_ms || 0),
+        });
       }
 
       const convMeta = convTitleMap ? convTitleMap.get(String(r.conv_id)) : null;
@@ -1200,6 +1503,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       const stage = Number(r.audit_stage ?? r.stage ?? 2);
       const underlyingModel = String(r.upstream_model ?? r.underlying_model ?? '').trim();
       const monitorName = String(r.model ?? r.monitor_name ?? '').trim();
+      const resolved = resolveSafetyModelDisplayId(underlyingModel, monitorName, auditAliases);
       const uIn = Math.max(0, Number(r.input_tokens || 0));
       const out = Math.max(0, Number(r.output_tokens || 0));
       const inputChars = Math.max(0, Number(r.audit_input_chars ?? r.input_chars ?? 0));
@@ -1214,7 +1518,17 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
           : null;
       const rawStatus = String(r.status || 'ok').toLowerCase();
       const triggered = Boolean(Number(r.audit_triggered ?? r.triggered ?? 0));
-      const reason = typeof (r.audit_reason ?? r.reason) === 'string' ? String(r.audit_reason ?? r.reason).trim() : '';
+      const severity = Math.max(0, Number(r.audit_severity ?? r.severity ?? 0));
+      const confidence = Math.max(0, Number(r.audit_confidence ?? r.confidence ?? 0));
+      const fallback = Boolean(Number(r.audit_fallback ?? r.fallback ?? 0));
+      const triggerRule =
+        typeof (r.audit_trigger_rule ?? r.trigger_rule) === 'string'
+          ? String(r.audit_trigger_rule ?? r.trigger_rule).trim()
+          : '';
+      const reason =
+        typeof (r.audit_reason ?? r.reason) === 'string'
+          ? String(r.audit_reason ?? r.reason).trim()
+          : '';
       const errText = typeof r.error_text === 'string' ? r.error_text.trim() : '';
 
       let rowStatus = 'ok';
@@ -1227,12 +1541,14 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         statusLabel = '失败';
       } else if (triggered) {
         statusLabel = stage === 3 ? '拦截' : '升级复审';
+      } else if (fallback) {
+        statusLabel = '降级放行';
       }
 
-      const costUsd =
+      const auditRefCostUsd =
         uIn === 0 && out === 0
           ? 0
-          : estimateSafetyAuditCostUsd(stage, underlyingModel, uIn, out);
+          : estimateSafetyAuditCostUsd(stage, resolved.resolvedModel || underlyingModel, uIn, out);
       const convMeta = convTitleMap && r.conv_id ? convTitleMap.get(String(r.conv_id)) : null;
 
       return {
@@ -1241,16 +1557,22 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         convWorkspace: convMeta?.workspace || '',
         stepIndex: 0,
         createdAtMs: Number(r.created_at_ms || 0),
-        model: SAFETY_AUDIT_MODEL_ID,
+        model: resolved.safetyModelId,
         isSafetyAudit: true,
         isEstimated: true,
         auditStage: stage,
         auditMonitor: monitorName,
+        auditRawModel: underlyingModel || null,
         auditInputChars: inputChars,
         auditOutputChars: outputChars,
         auditTriggered: triggered,
+        auditSeverity: severity,
+        auditConfidence: confidence,
+        auditFallback: fallback,
+        auditTriggerRule: triggerRule,
         auditReason: reason,
-        upstreamModel: underlyingModel || null,
+        auditRefCostUsd,
+        upstreamModel: resolved.resolvedModel || underlyingModel || null,
         requestedModel: monitorName || null,
         requestedModelLabel: null,
         uncachedInput: uIn,
@@ -1262,7 +1584,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         thinkingPct: null,
         cacheHitPct: null,
         cacheDropReason: null,
-        estimatedCostUsd: costUsd,
+        estimatedCostUsd: null,
         ttftMs,
         durationMs,
         tokPerSec,
@@ -1272,6 +1594,14 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         toolCallsCount: 0,
       };
     };
+
+    const auditExtraSelect = hasSafetyExtraCols
+      ? `severity, confidence, fallback, trigger_rule`
+      : `0 AS severity, 0 AS confidence, 0 AS fallback, NULL AS trigger_rule`;
+    const auditExtraUnionStep = `0 AS audit_severity, 0 AS audit_confidence, 0 AS audit_fallback, NULL AS audit_trigger_rule`;
+    const auditExtraUnionAudit = hasSafetyExtraCols
+      ? `severity AS audit_severity, confidence AS audit_confidence, fallback AS audit_fallback, trigger_rule AS audit_trigger_rule`
+      : `0 AS audit_severity, 0 AS audit_confidence, 0 AS audit_fallback, NULL AS audit_trigger_rule`;
 
     let items = [];
     if (includeStepRows && !includeAuditRows) {
@@ -1293,7 +1623,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         .prepare(
           `SELECT conv_id, created_at_ms, stage, monitor_name, underlying_model,
                   input_chars, output_chars, input_tokens, output_tokens,
-                  ttft_ms, duration_ms, triggered, status, reason, error_text
+                  ttft_ms, duration_ms, triggered, status, reason, error_text,
+                  ${auditExtraSelect}
            FROM safety_audit_ledger
            WHERE ${auditWhereSql}
            ORDER BY created_at_ms DESC
@@ -1311,7 +1642,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
                     input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
                     duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}, ${thinkingSelect},
                     NULL AS audit_stage, 0 AS audit_input_chars, 0 AS audit_output_chars,
-                    0 AS audit_triggered, NULL AS audit_reason
+                    0 AS audit_triggered, NULL AS audit_reason,
+                    ${auditExtraUnionStep}
              FROM step_ledger
              WHERE ${whereSql}
              UNION ALL
@@ -1321,7 +1653,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
                     input_tokens, 0 AS cache_read_tokens, output_tokens, 0 AS tool_calls_count,
                     duration_ms, status, error_text, ttft_ms, NULL AS thinking_tokens,
                     stage AS audit_stage, input_chars AS audit_input_chars, output_chars AS audit_output_chars,
-                    triggered AS audit_triggered, reason AS audit_reason
+                    triggered AS audit_triggered, reason AS audit_reason,
+                    ${auditExtraUnionAudit}
              FROM safety_audit_ledger
              WHERE ${auditWhereSql}
            )
@@ -1529,27 +1862,44 @@ export function queryUsageHeatmap(cacheDbPath, opts = {}) {
         }));
 
       const hasSafetyAudit = dbHasSafetyAuditTable(db, cacheDbPath);
+      const auditAliases = hasSafetyAudit ? readAuditModelAliases(db) : null;
+      const hmAuditPairsById = new Map();
       if (hasSafetyAudit) {
-        const auditModelRow = db
+        const auditModelRows = db
           .prepare(
-            `SELECT COUNT(*) AS calls,
+            `SELECT monitor_name, underlying_model,
+                    COUNT(*) AS calls,
                     COALESCE(SUM(input_tokens + output_tokens), 0) AS totalTokens
              FROM safety_audit_ledger
-             WHERE created_at_ms >= ?`,
+             WHERE created_at_ms >= ?
+             GROUP BY monitor_name, underlying_model`,
           )
-          .get(gridStartMs);
-        const auditCalls = Number(auditModelRow?.calls || 0);
-        if (auditCalls > 0) {
-          models.push({
-            id: SAFETY_AUDIT_MODEL_ID,
-            calls: auditCalls,
-            totalTokens: Number(auditModelRow?.totalTokens || 0),
-          });
+          .all(gridStartMs);
+        const bySafetyId = new Map();
+        for (const r of auditModelRows) {
+          const mon = String(r.monitor_name || '');
+          const rawM = String(r.underlying_model || '');
+          const calls = Number(r.calls || 0);
+          const toks = Number(r.totalTokens || 0);
+          if (calls <= 0) continue;
+          const { safetyModelId } = resolveSafetyModelDisplayId(rawM, mon, auditAliases);
+          const prev = bySafetyId.get(safetyModelId) || { id: safetyModelId, calls: 0, totalTokens: 0 };
+          prev.calls += calls;
+          prev.totalTokens += toks;
+          bySafetyId.set(safetyModelId, prev);
+          if (!hmAuditPairsById.has(safetyModelId)) hmAuditPairsById.set(safetyModelId, []);
+          hmAuditPairsById.get(safetyModelId).push({ mon, rawM });
+        }
+        if (bySafetyId.size > 0) {
+          for (const entry of bySafetyId.values()) {
+            models.push(entry);
+          }
           models.sort((a, b) => b.totalTokens - a.totalTokens);
         }
       }
 
-      if (modelFilter !== SAFETY_AUDIT_MODEL_ID) {
+      const isFilteringSafety = isSafetyAuditModelId(modelFilter);
+      if (!isFilteringSafety) {
         const whereParts = [`step_type = 'PLANNER_RESPONSE'`, `created_at_ms >= ?`];
         const params = [gridStartMs];
         if (modelFilter) {
@@ -1566,15 +1916,16 @@ export function queryUsageHeatmap(cacheDbPath, opts = {}) {
           .prepare(
             `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
                     COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                    CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
                     COUNT(*) AS calls,
                     COALESCE(SUM(input_tokens), 0) AS uncachedInput,
                     COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
                     COALESCE(SUM(output_tokens), 0) AS output
              FROM step_ledger
              WHERE ${whereSql}
-             GROUP BY dayKey, modelKey`,
+             GROUP BY dayKey, modelKey, phaseBucket`,
           )
-          .all(...params);
+          .all(PRICING_PHASE_DEC_2026_MS, ...params);
 
         const convRows = db
           .prepare(
@@ -1609,60 +1960,82 @@ export function queryUsageHeatmap(cacheDbPath, opts = {}) {
           if (mKey === '__unrecorded__') {
             rec.hasUnpriced = true;
           } else if (total > 0) {
-            rec.estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+            const phaseAtMs =
+              Number(r.phaseBucket) === 0 ? PRICING_PHASE_DEC_2026_MS - 1 : PRICING_PHASE_DEC_2026_MS;
+            rec.estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out, { atMs: phaseAtMs });
           }
           rec._models.set(mKey, (rec._models.get(mKey) || 0) + total);
         }
       }
 
-      if (hasSafetyAudit && (!modelFilter || modelFilter === SAFETY_AUDIT_MODEL_ID)) {
-        const auditDayRows = db
-          .prepare(
-            `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
-                    stage,
-                    underlying_model,
-                    COUNT(*) AS calls,
-                    COALESCE(SUM(input_tokens), 0) AS inputTokens,
-                    COALESCE(SUM(output_tokens), 0) AS outputTokens
-             FROM safety_audit_ledger
-             WHERE created_at_ms >= ?
-             GROUP BY dayKey, stage, underlying_model`,
-          )
-          .all(gridStartMs);
-
-        for (const ar of auditDayRows) {
-          const rec = dayMap.get(String(ar.dayKey || ''));
-          if (!rec) continue;
-          const uIn = Math.max(0, Number(ar.inputTokens || 0));
-          const out = Math.max(0, Number(ar.outputTokens || 0));
-          const calls = Math.max(0, Number(ar.calls || 0));
-          const total = uIn + out;
-          rec.uncachedInput += uIn;
-          rec.output += out;
-          rec.totalTokens += total;
-          rec.calls += calls;
-          if (total > 0) {
-            rec.estimatedCostUsd += estimateSafetyAuditCostUsd(ar.stage, ar.underlying_model, uIn, out);
+      if (hasSafetyAudit && (!modelFilter || isFilteringSafety)) {
+        const hmAuditWhere = [`created_at_ms >= ?`];
+        const hmAuditParams = [gridStartMs];
+        let canQueryAudit = true;
+        if (isFilteringSafety && modelFilter !== SAFETY_AUDIT_MODEL_ID) {
+          const matchedPairs = hmAuditPairsById.get(modelFilter) || [];
+          if (matchedPairs.length === 0) {
+            canQueryAudit = false;
+          } else {
+            const pairExprs = [];
+            for (const p of matchedPairs) {
+              pairExprs.push(`(monitor_name = ? AND underlying_model = ?)`);
+              hmAuditParams.push(p.mon, p.rawM);
+            }
+            hmAuditWhere.push(`(${pairExprs.join(' OR ')})`);
           }
-          rec._models.set(
-            SAFETY_AUDIT_MODEL_ID,
-            (rec._models.get(SAFETY_AUDIT_MODEL_ID) || 0) + total,
-          );
         }
+        const hmAuditWhereSql = hmAuditWhere.join(' AND ');
 
-        if (modelFilter === SAFETY_AUDIT_MODEL_ID) {
-          const auditConvRows = db
+        if (canQueryAudit) {
+          const auditDayRows = db
             .prepare(
               `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
-                      COUNT(DISTINCT NULLIF(conv_id, '')) AS convCount
+                      monitor_name,
+                      underlying_model,
+                      COUNT(*) AS calls,
+                      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+                      COALESCE(SUM(output_tokens), 0) AS outputTokens
                FROM safety_audit_ledger
-               WHERE created_at_ms >= ?
-               GROUP BY dayKey`,
+               WHERE ${hmAuditWhereSql}
+               GROUP BY dayKey, monitor_name, underlying_model`,
             )
-            .all(gridStartMs);
-          for (const acr of auditConvRows) {
-            const rec = dayMap.get(String(acr.dayKey || ''));
-            if (rec) rec.convCount = Number(acr.convCount || 0);
+            .all(...hmAuditParams);
+
+          for (const ar of auditDayRows) {
+            const rec = dayMap.get(String(ar.dayKey || ''));
+            if (!rec) continue;
+            const uIn = Math.max(0, Number(ar.inputTokens || 0));
+            const out = Math.max(0, Number(ar.outputTokens || 0));
+            const calls = Math.max(0, Number(ar.calls || 0));
+            const total = uIn + out;
+            const { safetyModelId } = resolveSafetyModelDisplayId(
+              ar.underlying_model,
+              ar.monitor_name,
+              auditAliases
+            );
+            rec.uncachedInput += uIn;
+            rec.output += out;
+            rec.totalTokens += total;
+            rec.calls += calls;
+            // Option B: do NOT pollute daily estimatedCostUsd with safety audit token estimates
+            rec._models.set(safetyModelId, (rec._models.get(safetyModelId) || 0) + total);
+          }
+
+          if (isFilteringSafety) {
+            const auditConvRows = db
+              .prepare(
+                `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                        COUNT(DISTINCT NULLIF(conv_id, '')) AS convCount
+                 FROM safety_audit_ledger
+                 WHERE ${hmAuditWhereSql}
+                 GROUP BY dayKey`,
+              )
+              .all(...hmAuditParams);
+            for (const acr of auditConvRows) {
+              const rec = dayMap.get(String(acr.dayKey || ''));
+              if (rec) rec.convCount = Number(acr.convCount || 0);
+            }
           }
         }
       }

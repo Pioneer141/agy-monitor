@@ -2597,7 +2597,7 @@ test('Other tab restores Global Rules selector, preset switching, help modal, an
   assert.equal(promptHelpModal.hidden, true);
 });
 
-test('createTokenUsage renders __safety_audit__ virtual model with shield icon, est badge, and stage breakdown', async (t) => {
+test('createTokenUsage renders Option B per-model safety-* rows without polluting top-right USD total', async (t) => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const { document } = createMiniDom(html);
   const prevGlobals = { document: globalThis.document, window: globalThis.window };
@@ -2625,57 +2625,102 @@ test('createTokenUsage renders __safety_audit__ virtual model with shield icon, 
   comp.update({
     scope: 'global',
     range: 'today',
-    totalTokens: 186900,
-    estimatedApiRefCostUsd: 0.45,
+    totalTokens: 13153271,
+    estimatedApiRefCostUsd: 5.9323,
     models: [
       {
         model: 'gemini-4-neon',
-        totalTokens: 100000,
-        estimatedCostUsd: 0.30,
-        uncachedInput: 10000,
-        cacheRead: 85000,
-        output: 5000,
-        cacheHitPct: 89,
-        sharePct: 53.5,
+        totalTokens: 13066371,
+        estimatedCostUsd: 5.9323,
+        uncachedInput: 1235878,
+        cacheRead: 11800183,
+        output: 30310,
+        cacheHitPct: 91,
+        sharePct: 99.3,
       },
       {
-        model: '__safety_audit__',
+        model: 'safety-gemini-4-hydrogen-sonar',
         isSafetyAudit: true,
         isEstimated: true,
-        totalTokens: 86900,
-        estimatedCostUsd: 0.15,
-        uncachedInput: 86000,
+        isUnpriced: true,
+        totalTokens: 60400,
+        estimatedCostUsd: null,
+        uncachedInput: 60000,
         cacheRead: 0,
-        output: 900,
+        output: 400,
         cacheHitPct: 0,
-        sharePct: 46.5,
+        sharePct: 0.5,
         auditMeta: {
-          calls: 5,
-          stage2Calls: 4,
-          stage2Tokens: 26500,
-          stage2Chars: 92750,
-          stage2CostUsd: 0.01,
-          stage3Calls: 1,
-          stage3Tokens: 60400,
-          stage3Chars: 211400,
-          stage3CostUsd: 0.14,
+          calls: 1,
+          stage: 3,
+          rawModel: 'gemini-4-hydrogen-sonar',
+          resolvedModel: 'gemini-4-hydrogen-sonar',
+          monitorName: 'severe_internal_risks_agy',
+          triggeredCalls: 0,
+          fallbackCalls: 1,
+          errorCalls: 0,
+          maxSeverity: 85,
+          blockedMs: 1830,
+          avgDurationMs: 1830,
+          inputChars: 210000,
+          outputChars: 1400,
+          estInputLower: 52500,
+          estInputUpper: 70000,
+          estimatedRefCostUsd: 0.093,
+        },
+      },
+      {
+        model: 'safety-flash-lite',
+        isSafetyAudit: true,
+        isEstimated: true,
+        isUnpriced: true,
+        totalTokens: 26500,
+        estimatedCostUsd: null,
+        uncachedInput: 26000,
+        cacheRead: 0,
+        output: 500,
+        cacheHitPct: 0,
+        sharePct: 0.2,
+        auditMeta: {
+          calls: 4,
+          stage: 2,
+          rawModel: 'MODEL_TIER_FLASH_LITE',
+          resolvedModel: 'flash-lite',
+          monitorName: 'sir_flash_lite',
           triggeredCalls: 1,
+          fallbackCalls: 0,
           errorCalls: 1,
-          totalInputChars: 301000,
-          totalOutputChars: 3150,
+          maxSeverity: 70,
+          blockedMs: 1390,
+          avgDurationMs: 348,
+          inputChars: 91000,
+          outputChars: 1750,
+          estInputLower: 22750,
+          estInputUpper: 30333,
+          estimatedRefCostUsd: 0.0091,
         },
       },
     ],
   });
 
-  const auditItem = document.querySelector('#tokenModelsList .model-item.is-safety-audit');
-  assert.ok(auditItem, 'must render .model-item.is-safety-audit');
-  assert.ok(auditItem.querySelector('.model-shield-icon'), 'must render shield icon');
-  assert.ok(auditItem.querySelector('.model-audit-tag'), 'must render estimation badge');
-  assert.match(auditItem.querySelector('.model-item-tokens').textContent, /^~86,900$/);
-  const rows = [...auditItem.querySelectorAll('.model-detail-row')];
-  assert.equal(rows.length, 3);
-  assert.match(rows[0].textContent, /4 次/);
-  assert.match(rows[1].textContent, /1 次/);
-  assert.match(rows[2].textContent, /86,000 \/ 900/);
+  // Top-right cost MUST NOT append '+' just because safety-* rows have estimatedCostUsd: null
+  assert.equal(document.getElementById('tokenTotalCost').textContent, '$5.93');
+
+  const auditItems = [...document.querySelectorAll('#tokenModelsList .model-item.is-safety-audit')];
+  assert.equal(auditItems.length, 2, 'must render both safety-* rows independently');
+  assert.equal(auditItems[0].querySelector('.model-item-name').textContent, 'safety-gemini-4-hydrogen-sonar');
+  assert.ok(auditItems[0].querySelector('.model-shield-icon'), 'must render shield icon');
+  assert.ok(auditItems[0].querySelector('.model-audit-tag'), 'must render estimation badge');
+  assert.match(auditItems[0].querySelector('.model-item-tokens').textContent, /^~60,400$/);
+  assert.equal(auditItems[0].querySelector('.model-item-cost').textContent, '估算');
+  const sonarRows = [...auditItems[0].querySelectorAll('.model-detail-row')];
+  assert.equal(sonarRows.length, 3);
+  assert.match(sonarRows[0].textContent, /1 次 · 降级 1/);
+  assert.match(sonarRows[1].textContent, /~60,000/);
+  assert.match(sonarRows[2].textContent, /~400/);
+
+  assert.equal(auditItems[1].querySelector('.model-item-name').textContent, 'safety-flash-lite');
+  const flRows = [...auditItems[1].querySelectorAll('.model-detail-row')];
+  assert.match(flRows[0].textContent, /4 次 · 升级 1/);
+  assert.match(flRows[2].textContent, /异常 1/);
 });

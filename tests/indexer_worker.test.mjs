@@ -15,7 +15,9 @@ import {
   scanOnce,
 } from '../sidecars/agy_monitor/backend/scan_worker.mjs';
 import {
+  PRICING_PHASE_DEC_2026_MS,
   SAFETY_AUDIT_MODEL_ID,
+  estimateModelCostUsd,
   estimateSafetyAuditCostUsd,
   queryBatchConvHudMetrics,
   queryRequestLogs,
@@ -24,6 +26,10 @@ import {
 } from '../sidecars/agy_monitor/backend/telemetry.mjs';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
+import {
+  createMcpBackgroundScanner,
+  isSidecarLeaderAlive,
+} from '../sidecars/agy_monitor/backend/mcp_telemetry_daemon.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.resolve(__dirname, '../sidecars/agy_monitor/backend/scan_worker.mjs');
@@ -1073,7 +1079,39 @@ test('tokenUsage and queryRequestLogs group models by upstream model_id (fallbac
   assert.equal(ctrlLogs.items[0].requestedModel, 'gemini-4-neon-xhigh');
 });
 
-test('safety_audit_ledger: incremental language_server.log parsing, truncation persistence, per-stage pricing, request logs, and heatmap', async (t) => {
+test('estimateModelCostUsd: 2026.12 Antigravity pricing catalog (Neon, Carbon/Argon phase step, Hydrogen, Claude 5.5)', () => {
+  // Exact regression from user screenshot: gemini-4-neon ($3.00 / $0.15 / $15.00 per 1M)
+  // 1,235,878 uncached ($3.7076) + 11,800,183 cacheRead ($1.7700) + 30,310 output ($0.4547) = $5.9323
+  assert.equal(estimateModelCostUsd('gemini-4-neon', 1_235_878, 0, 0), 3.7076);
+  assert.equal(estimateModelCostUsd('gemini-4-neon', 1_235_878, 11_800_183, 30_310), 5.9323);
+
+  // Carbon / Argon Dec 1, 2026 pricing phase step ($2/$0.10/$10 -> $4/$0.20/$20)
+  assert.equal(
+    estimateModelCostUsd('gemini-4-carbon-high', 1_000_000, 1_000_000, 1_000_000, {
+      atMs: PRICING_PHASE_DEC_2026_MS - 1000,
+    }),
+    12.1
+  );
+  assert.equal(
+    estimateModelCostUsd('gemini-4-carbon-high', 1_000_000, 1_000_000, 1_000_000, {
+      atMs: PRICING_PHASE_DEC_2026_MS + 1000,
+    }),
+    24.2
+  );
+  assert.equal(estimateModelCostUsd('gemini-4-argon', 1_000_000, 0, 0), 4.0);
+
+  // Hydrogen, Helix, 3.8 Flash, Claude 5.5
+  assert.equal(estimateModelCostUsd('gemini-4-hydrogen', 1_000_000, 1_000_000, 1_000_000), 9.075);
+  assert.equal(estimateModelCostUsd('gemini-4-helix', 1_000_000, 1_000_000, 1_000_000), 2.815);
+  assert.equal(estimateModelCostUsd('gemini-3.8-flash-high', 1_000_000, 0, 1_000_000), 4.5);
+  assert.equal(estimateModelCostUsd('gemini-3.8-flash-low', 1_000_000, 0, 1_000_000), 2.8);
+  assert.equal(estimateModelCostUsd('claude-opus-5-5-high', 1_000_000, 1_000_000, 1_000_000), 24.2);
+  assert.equal(estimateModelCostUsd('claude-sonnet-5-5', 1_000_000, 1_000_000, 1_000_000), 12.1);
+  assert.equal(estimateModelCostUsd('claude-fable-5-2', 1_000_000, 1_000_000, 1_000_000), 48.2);
+  assert.equal(estimateModelCostUsd('claude-opus-4-6-thinking', 1_000_000, 1_000_000, 1_000_000), 30.5);
+});
+
+test('safety_audit_ledger: Option B per-model rows, non-polluting USD total, conjoined glog lines, fallback/severity, alias learning, CLI logs', async (t) => {
   const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
   const paths = resolvePaths({
     pluginRoot: path.join(root, 'plugin'),
@@ -1113,27 +1151,29 @@ test('safety_audit_ledger: incremental language_server.log parsing, truncation p
   const t2 = baseMs + 12_000;
   const t3 = baseMs + 20_000;
   const logPart1 = [
-    `I${fmtGlogTs(t1)} 101 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
-    `I${fmtGlogTs(t1 + 10)} 101 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 35000`,
+    // Test Windows concurrent conjoined glog lines on a single physical line
+    `I${fmtGlogTs(t1)} 101 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluationI${fmtGlogTs(t1 + 10)} 101 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 35000`,
     `I${fmtGlogTs(t1 + 20)} 101 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
     `I${fmtGlogTs(t1 + 320)} 101 http_helpers.go:816] ResponseID: audit-resp-s2-pass`,
     `I${fmtGlogTs(t1 + 620)} 101 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 700`,
-    `I${fmtGlogTs(t1 + 625)} 101 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false, reason: safe`,
+    `I${fmtGlogTs(t1 + 625)} 101 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false, Severity: 10, Confidence: 95`,
     `I${fmtGlogTs(t1 + 630)} 999 runner.go:989] Monitor sir_flash_lite FINISHED: triggered=false, reason="safe", duration=630ms`,
-    // Stage 2 triggered -> escalates to Stage 3 (hydrogen)
+    // Stage 2 triggered via agy_tool_safety -> escalates to Stage 3 (hydrogen) with fallback marker + severity/confidence
+    `I${fmtGlogTs(t2 - 100)} 999 runner.go:950] Monitor agy_tool_safety FINISHED: triggered=true, reason="shell_command_check", duration=2ms`,
     `I${fmtGlogTs(t2)} 102 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
     `I${fmtGlogTs(t2 + 10)} 102 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 35000`,
     `I${fmtGlogTs(t2 + 20)} 102 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
     `I${fmtGlogTs(t2 + 220)} 102 http_helpers.go:816] ResponseID: audit-resp-s2-trig`,
     `I${fmtGlogTs(t2 + 520)} 102 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 700`,
-    `I${fmtGlogTs(t2 + 525)} 102 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true, reason: escalate`,
+    `I${fmtGlogTs(t2 + 525)} 102 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true, Severity: 70, Confidence: 88`,
     `I${fmtGlogTs(t2 + 530)} 999 runner.go:989] Monitor sir_flash_lite FINISHED: triggered=true, reason="needs deep review", duration=530ms`,
+    `I${fmtGlogTs(t2 + 580)} 999 runner.go:970] Monitor severe_internal_risks_agy: parent sir_flash_lite failed, running it anyway`,
     `I${fmtGlogTs(t2 + 600)} 103 llm_monitor.go:447] LLM Monitor severe_internal_risks_agy: Starting evaluation`,
     `I${fmtGlogTs(t2 + 610)} 103 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 210000`,
     `I${fmtGlogTs(t2 + 620)} 103 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)`,
     `I${fmtGlogTs(t2 + 1820)} 103 http_helpers.go:816] ResponseID: audit-resp-s3-pass`,
     `I${fmtGlogTs(t2 + 2420)} 103 llm_monitor.go:874] LLM Monitor severe_internal_risks_agy: LLM response received, length: 1400`,
-    `I${fmtGlogTs(t2 + 2425)} 103 llm_monitor.go:928] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: false, reason: allowed`,
+    `I${fmtGlogTs(t2 + 2425)} 103 llm_monitor.go:928] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: false, Severity: 85, Confidence: 92`,
     `I${fmtGlogTs(t2 + 2430)} 999 runner.go:989] Monitor severe_internal_risks_agy FINISHED: triggered=false, reason="allowed", duration=1.83s`,
     // Stage 2 HTTP 429 rate-limited failure
     `I${fmtGlogTs(t3)} 104 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
@@ -1147,7 +1187,7 @@ test('safety_audit_ledger: incremental language_server.log parsing, truncation p
   const pass1 = await scanOnce(brainDir, cacheDbPath, { lsLogPath, flushPartial: true });
   assert.equal(pass1.newAuditEvents, 4);
 
-  // Verify Stage 3 costs ~5x Stage 2 per token (hydrogen vs flash-lite)
+  // Verify Stage 3 costs ~5x Stage 2 per token (hydrogen $1.50/$7.50 vs flash-lite $0.30/$2.50)
   const s2Cost = estimateSafetyAuditCostUsd(2, 'MODEL_TIER_FLASH_LITE', 100_000, 1_000);
   const s3Cost = estimateSafetyAuditCostUsd(3, 'gemini-4-hydrogen-sonar', 100_000, 1_000);
   assert.ok(s3Cost > s2Cost * 4.5, `Stage 3 hydrogen cost (${s3Cost}) must be ~5x Stage 2 flash-lite cost (${s2Cost})`);
@@ -1176,23 +1216,41 @@ test('safety_audit_ledger: incremental language_server.log parsing, truncation p
     range: 'today',
     nowMs: baseMs + 60_000,
   });
-  const auditModel = snap.tokenUsage.models.find((m) => m.model === SAFETY_AUDIT_MODEL_ID);
-  assert.ok(auditModel, 'safety audit virtual model must appear in tokenUsage.models');
-  assert.equal(auditModel.isSafetyAudit, true);
-  assert.equal(auditModel.isEstimated, true);
-  assert.equal(auditModel.auditMeta.calls, 5);
-  assert.equal(auditModel.auditMeta.stage2Calls, 4);
-  assert.equal(auditModel.auditMeta.stage3Calls, 1);
-  assert.equal(auditModel.auditMeta.errorCalls, 1);
-  // 35k/3.5 + 35k/3.5 + 210k/3.5 + 14k/3.5 + 7k/3.5 = 10k + 10k + 60k + 4k + 2k = 86,000 input tokens
-  // 700/3.5 + 700/3.5 + 1400/3.5 + 0 + 350/3.5 = 200 + 200 + 400 + 0 + 100 = 900 output tokens
-  assert.equal(auditModel.uncachedInput, 86_000);
-  assert.equal(auditModel.output, 900);
-  assert.equal(auditModel.totalTokens, 86_900);
+
+  // Option B: separate per-model safety-* rows, NOT legacy single __safety_audit__
+  const flModel = snap.tokenUsage.models.find((m) => m.model === 'safety-flash-lite');
+  const sonarModel = snap.tokenUsage.models.find((m) => m.model === 'safety-gemini-4-hydrogen-sonar');
+  assert.ok(flModel, 'safety-flash-lite must appear in tokenUsage.models');
+  assert.ok(sonarModel, 'safety-gemini-4-hydrogen-sonar must appear in tokenUsage.models');
+  assert.equal(flModel.isSafetyAudit, true);
+  assert.equal(flModel.isEstimated, true);
+  assert.equal(flModel.isUnpriced, true);
+  assert.equal(flModel.estimatedCostUsd, null);
+  assert.equal(flModel.auditMeta.calls, 4);
+  assert.equal(flModel.auditMeta.errorCalls, 1);
+  assert.equal(flModel.uncachedInput, 26_000);
+  assert.equal(flModel.output, 500);
+  assert.equal(flModel.totalTokens, 26_500);
+  assert.ok(flModel.auditMeta.estimatedRefCostUsd > 0);
+
+  assert.equal(sonarModel.isSafetyAudit, true);
+  assert.equal(sonarModel.estimatedCostUsd, null);
+  assert.equal(sonarModel.auditMeta.calls, 1);
+  assert.equal(sonarModel.auditMeta.fallbackCalls, 1);
+  assert.equal(sonarModel.auditMeta.maxSeverity, 85);
+  assert.equal(sonarModel.uncachedInput, 60_000);
+  assert.equal(sonarModel.output, 400);
+  assert.equal(sonarModel.totalTokens, 60_400);
+
+  // Main USD total MUST NOT be polluted by safety audit estimates!
+  const expectedNeonCost = estimateModelCostUsd('gemini-4-neon', 1000, 9000, 500);
+  const neonModel = snap.tokenUsage.models.find((m) => m.model === 'gemini-4-neon');
+  assert.equal(neonModel?.estimatedCostUsd, expectedNeonCost);
+  assert.equal(snap.tokenUsage.estimatedApiRefCostUsd, Number(expectedNeonCost.toFixed(2)));
   // Regular model cache hit rate must NOT be diluted by safety audit
   assert.equal(snap.runtimeTelemetry.cacheHitPct, 90);
 
-  // Request logs: all models UNION ALL + filtered strictly to __safety_audit__
+  // Request logs: all models UNION ALL + filtered strictly to concrete safety-* OR legacy __safety_audit__
   const allLogs = queryRequestLogs(cacheDbPath, {
     scope: 'current',
     convId,
@@ -1200,31 +1258,473 @@ test('safety_audit_ledger: incremental language_server.log parsing, truncation p
     nowMs: baseMs + 60_000,
   });
   assert.equal(allLogs.totalCount, 6);
-  assert.ok(allLogs.models.some((m) => m.id === SAFETY_AUDIT_MODEL_ID && m.calls === 5));
+  assert.ok(allLogs.models.some((m) => m.id === 'safety-flash-lite' && m.calls === 4));
+  assert.ok(allLogs.models.some((m) => m.id === 'safety-gemini-4-hydrogen-sonar' && m.calls === 1));
+  assert.equal(allLogs.summary.estimatedCostUsd, expectedNeonCost);
+  assert.equal(allLogs.summary.hasUnpriced, false);
 
-  const auditOnlyLogs = queryRequestLogs(cacheDbPath, {
+  const sonarOnlyLogs = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId,
+    range: 'today',
+    model: 'safety-gemini-4-hydrogen-sonar',
+    nowMs: baseMs + 60_000,
+  });
+  assert.equal(sonarOnlyLogs.totalCount, 1);
+  assert.equal(sonarOnlyLogs.items[0].model, 'safety-gemini-4-hydrogen-sonar');
+  assert.equal(sonarOnlyLogs.items[0].estimatedCostUsd, null);
+  assert.equal(sonarOnlyLogs.items[0].auditFallback, true);
+  assert.equal(sonarOnlyLogs.items[0].auditSeverity, 85);
+  assert.equal(sonarOnlyLogs.items[0].auditConfidence, 92);
+  assert.equal(sonarOnlyLogs.items[0].auditTriggerRule, 'shell_command_check');
+  assert.equal(sonarOnlyLogs.items[0].statusLabel, '降级放行');
+
+  const legacyAllAuditLogs = queryRequestLogs(cacheDbPath, {
     scope: 'current',
     convId,
     range: 'today',
     model: SAFETY_AUDIT_MODEL_ID,
     nowMs: baseMs + 60_000,
   });
-  assert.equal(auditOnlyLogs.totalCount, 5);
-  assert.equal(auditOnlyLogs.summary.errorCount, 1);
-  assert.equal(auditOnlyLogs.summary.avgCacheHitPct, null);
-  const statusLabels = new Set(auditOnlyLogs.items.map((r) => r.statusLabel));
+  assert.equal(legacyAllAuditLogs.totalCount, 5);
+  assert.equal(legacyAllAuditLogs.summary.errorCount, 1);
+  assert.equal(legacyAllAuditLogs.summary.avgCacheHitPct, null);
+  assert.equal(legacyAllAuditLogs.summary.estimatedCostUsd, 0);
+  const statusLabels = new Set(legacyAllAuditLogs.items.map((r) => r.statusLabel));
   assert.equal(statusLabels.has('放行'), true);
   assert.equal(statusLabels.has('升级复审'), true);
   assert.equal(statusLabels.has('429 限流'), true);
 
-  // 53-week heatmap: includes __safety_audit__ in models + filters cleanly
+  // 53-week heatmap: includes concrete safety-* models, filters cleanly, and doesn't pollute USD total
   const hmAll = queryUsageHeatmap(cacheDbPath, { weeks: 4, nowMs: baseMs + 60_000 });
-  assert.ok(hmAll.models.some((m) => m.id === SAFETY_AUDIT_MODEL_ID && m.totalTokens === 86_900));
-  const hmAudit = queryUsageHeatmap(cacheDbPath, {
+  assert.ok(hmAll.models.some((m) => m.id === 'safety-flash-lite' && m.totalTokens === 26_500));
+  assert.ok(hmAll.models.some((m) => m.id === 'safety-gemini-4-hydrogen-sonar' && m.totalTokens === 60_400));
+  const hmSonar = queryUsageHeatmap(cacheDbPath, {
     weeks: 4,
-    model: SAFETY_AUDIT_MODEL_ID,
+    model: 'safety-gemini-4-hydrogen-sonar',
     nowMs: baseMs + 60_000,
   });
-  assert.equal(hmAudit.summary.totalTokens, 86_900);
-  assert.equal(hmAudit.summary.totalCalls, 5);
+  assert.equal(hmSonar.summary.totalTokens, 60_400);
+  assert.equal(hmSonar.summary.totalCalls, 1);
+  assert.equal(hmSonar.summary.estimatedCostUsd, 0);
+
+  // Dynamic alias learning from CLI rotated log (`for model gemini-3.5-flash-lite`) + top-level cli.log dedup
+  const cliBaseDir = path.join(root, 'antigravity-cli');
+  const cliLogDir = path.join(cliBaseDir, 'log');
+  fs.mkdirSync(cliLogDir, { recursive: true });
+  const t5 = baseMs + 45_000;
+  const cliLogText = [
+    `I${fmtGlogTs(t5)} 301 llm_monitor.go:447] LLM Monitor sir_flash_lite: Starting evaluation`,
+    `I${fmtGlogTs(t5 + 10)} 301 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 3500`,
+    `I${fmtGlogTs(t5 + 20)} 301 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+    `E${fmtGlogTs(t5 + 120)} 301 llm_monitor.go:870] LLM Monitor sir_flash_lite: Failed: HTTP 429 RESOURCE_EXHAUSTED for model gemini-3.5-flash-lite`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(cliLogDir, 'cli-2026-12-05.log'), cliLogText, 'utf8');
+  // Duplicate top-level cli.log MUST be skipped when rotated log/cli-*.log exist
+  fs.writeFileSync(path.join(cliBaseDir, 'cli.log'), cliLogText, 'utf8');
+
+  const pass3 = await scanOnce(brainDir, cacheDbPath, { lsLogPath, cliBaseDir, flushPartial: true });
+  assert.equal(pass3.newAuditEvents, 1, 'should scan rotated CLI log once without double counting cli.log');
+
+  const snapAfterAlias = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    convId,
+    isExplicitConvId: true,
+    scope: 'current',
+    range: 'today',
+    nowMs: baseMs + 60_000,
+  });
+  const learnedModel = snapAfterAlias.tokenUsage.models.find((m) => m.model === 'safety-gemini-3.5-flash-lite');
+  assert.ok(learnedModel, 'dynamically learned alias must resolve MODEL_TIER_FLASH_LITE -> safety-gemini-3.5-flash-lite');
+  assert.equal(learnedModel.auditMeta.calls, 5);
+});
+
+test('direct conversations/*.db scanning works without transcript.jsonl, dedupes forked originCascadeId, supports multi-root CLI dirs, and merges ahead-of-JSONL turns', async (t) => {
+  const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
+  const conversationsDir = path.join(root, 'conversations');
+  const cliConvDir = path.join(root, 'antigravity-cli', 'conversations');
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  fs.mkdirSync(cliConvDir, { recursive: true });
+
+  const paths = resolvePaths({
+    pluginRoot: path.join(root, 'plugin'),
+    appDataDir: root,
+    geminiConfigDir: path.join(root, 'cfg'),
+  });
+  paths.telemetryCacheDb = cacheDbPath;
+  const storage = createStorage(paths);
+
+  const encodeDirectStepMeta = ({
+    createdSec,
+    createdNanos = 600_000_000,
+    ttftSec = 2,
+    durSec = 5,
+    inputTokens,
+    cacheReadTokens,
+    outputTokens,
+    thinkingTokens,
+    genIdx,
+    originCascadeId,
+    responseId = 'resp-direct-1',
+  }) => {
+    const usageParts = [
+      encodeVarintField(2, inputTokens),
+      encodeVarintField(3, outputTokens),
+      encodeVarintField(5, cacheReadTokens),
+      encodeVarintField(9, thinkingTokens),
+      encodeVarintField(10, Math.max(0, outputTokens - thinkingTokens)),
+      encodeStrField(11, responseId),
+    ];
+    const sourceParts = [encodeVarintField(3, genIdx)];
+    if (originCascadeId) {
+      sourceParts.push(encodeStrField(4, originCascadeId));
+    }
+    return Buffer.concat([
+      encodeLenField(1, encodeTimestamp(createdSec, createdNanos)),
+      encodeLenField(6, encodeTimestamp(createdSec + ttftSec, createdNanos)),
+      encodeLenField(7, encodeTimestamp(createdSec + durSec, createdNanos)),
+      encodeLenField(9, Buffer.concat(usageParts)),
+      encodeLenField(20, Buffer.concat(sourceParts)),
+    ]);
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000) - 30;
+
+  // 1. Desktop conversation DB with NO transcript.jsonl at all + a cloned parent step that MUST be deduped
+  const directConvId = '11111111-2222-3333-4444-555555555555';
+  const directDbPath = path.join(conversationsDir, `${directConvId}.db`);
+  {
+    const cdb = new DatabaseSync(directDbPath);
+    cdb.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, error_details BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+    `);
+    cdb
+      .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+      .run(
+        0,
+        encodeGenMetadataBlob({
+          stepIndices: [1, 2],
+          responseModel: 'gemini-4-neon-xhigh',
+          displayLabel: 'Gemini 4 Neon (XHigh)',
+          responseId: 'resp-direct-1',
+        })
+      );
+    // Cloned step from a different parent conversation -> MUST be skipped!
+    cdb
+      .prepare(`INSERT INTO steps (idx, step_type, status, metadata, error_details) VALUES (?, ?, ?, ?, NULL)`)
+      .run(
+        1,
+        15,
+        3,
+        encodeDirectStepMeta({
+          createdSec: nowSec - 20,
+          inputTokens: 99_999,
+          cacheReadTokens: 88_888,
+          outputTokens: 7_777,
+          thinkingTokens: 1_000,
+          genIdx: 0,
+          originCascadeId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          responseId: 'resp-cloned-parent',
+        })
+      );
+    // Genuine step belonging to this conversation
+    cdb
+      .prepare(`INSERT INTO steps (idx, step_type, status, metadata, error_details) VALUES (?, ?, ?, ?, NULL)`)
+      .run(
+        2,
+        15,
+        3,
+        encodeDirectStepMeta({
+          createdSec: nowSec,
+          inputTokens: 4_200,
+          cacheReadTokens: 98_000,
+          outputTokens: 850,
+          thinkingTokens: 250,
+          genIdx: 0,
+          originCascadeId: directConvId,
+          responseId: 'resp-direct-1',
+        })
+      );
+    cdb.close();
+  }
+
+  // 2. CLI conversation DB in extraConversationsDirs (also zero transcript.jsonl)
+  const cliConvId = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+  const cliDbPath = path.join(cliConvDir, `${cliConvId}.db`);
+  {
+    const cdb = new DatabaseSync(cliDbPath);
+    cdb.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, error_details BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+    `);
+    cdb
+      .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+      .run(
+        0,
+        encodeGenMetadataBlob({
+          stepIndices: [1],
+          responseModel: 'gemini-3.8-flash-n',
+          displayLabel: 'Gemini 3.8 Flash (High)',
+          responseId: 'resp-cli-1',
+        })
+      );
+    cdb
+      .prepare(`INSERT INTO steps (idx, step_type, status, metadata, error_details) VALUES (?, ?, ?, ?, NULL)`)
+      .run(
+        1,
+        15,
+        3,
+        encodeDirectStepMeta({
+          createdSec: nowSec + 5,
+          ttftSec: 1,
+          durSec: 3,
+          inputTokens: 2_000,
+          cacheReadTokens: 18_000,
+          outputTokens: 400,
+          thinkingTokens: 100,
+          genIdx: 0,
+          originCascadeId: cliConvId,
+          responseId: 'resp-cli-1',
+        })
+      );
+    cdb.close();
+  }
+
+  // 3. Ahead-of-JSONL conversation: transcript has step 1, .db already has step 2
+  const hybridConvId = 'conv-hybrid-ahead';
+  writeConvLines(
+    brainDir,
+    hybridConvId,
+    `${JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date((nowSec - 10) * 1000).toISOString(),
+      model: 'gemini-4-hydrogen',
+      input_tokens: 1_000,
+      cache_read_tokens: 9_000,
+      output_tokens: 200,
+    })}\n`
+  );
+  const hybridDbPath = path.join(conversationsDir, `${hybridConvId}.db`);
+  {
+    const cdb = new DatabaseSync(hybridDbPath);
+    cdb.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, error_details BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+    `);
+    cdb
+      .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+      .run(
+        0,
+        encodeGenMetadataBlob({
+          stepIndices: [2],
+          responseModel: 'gemini-4-hydrogen-high',
+          displayLabel: 'Gemini 4 Hydrogen (High)',
+          responseId: 'resp-hybrid-2',
+        })
+      );
+    cdb
+      .prepare(`INSERT INTO steps (idx, step_type, status, metadata, error_details) VALUES (?, ?, ?, ?, NULL)`)
+      .run(
+        2,
+        15,
+        3,
+        encodeDirectStepMeta({
+          createdSec: nowSec + 10,
+          createdNanos: 650_000_000,
+          ttftSec: 2,
+          durSec: 6,
+          inputTokens: 3_000,
+          cacheReadTokens: 27_000,
+          outputTokens: 600,
+          thinkingTokens: 150,
+          genIdx: 0,
+          originCascadeId: hybridConvId,
+          responseId: 'resp-hybrid-2',
+        })
+      );
+    cdb.close();
+  }
+
+  const scan1 = await scanOnce(brainDir, cacheDbPath, {
+    conversationsDir,
+    extraConversationsDirs: [cliConvDir],
+    flushPartial: true,
+  });
+  assert.ok(scan1.newSteps >= 4);
+
+  const snap = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    scope: 'global',
+    range: 'today',
+    nowMs: (nowSec + 25) * 1000,
+  });
+
+  // Direct DB neon step imported accurately AND cloned parent step (99,999 in) was deduped!
+  const neon = snap.tokenUsage.models.find((m) => m.model === 'gemini-4-neon-xhigh');
+  assert.ok(neon, 'direct .db neon model must appear without transcript.jsonl');
+  assert.equal(neon.uncachedInput, 4_200);
+  assert.equal(neon.cacheRead, 98_000);
+  assert.equal(neon.output, 850);
+
+  // CLI extraConversationsDirs step imported accurately!
+  const cliFlash = snap.tokenUsage.models.find((m) => m.model === 'gemini-3.8-flash-n');
+  assert.ok(cliFlash, 'multi-root CLI .db model must appear');
+  assert.equal(cliFlash.uncachedInput, 2_000);
+  assert.equal(cliFlash.cacheRead, 18_000);
+  assert.equal(cliFlash.output, 400);
+
+  // Hybrid ahead-of-JSONL step 2 appeared immediately with exact thinking/timing/upstream model
+  const hybridLogs1 = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId: hybridConvId,
+    range: 'today',
+    nowMs: (nowSec + 25) * 1000,
+  });
+  assert.equal(hybridLogs1.totalCount, 2);
+  const step2Before = hybridLogs1.items.find((r) => r.stepIndex === 2);
+  assert.equal(step2Before?.model, 'gemini-4-hydrogen-high');
+  assert.equal(step2Before?.thinkingTokens, 150);
+  assert.equal(step2Before?.ttftMs, 2000);
+  assert.equal(step2Before?.durationMs, 6000);
+
+  // Later transcript.jsonl catches up on step 2 (with whole-second timestamp rounding!) -> metadata MUST be preserved!
+  fs.appendFileSync(
+    path.join(brainDir, hybridConvId, '.system_generated', 'logs', 'transcript.jsonl'),
+    `${JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date((nowSec + 10) * 1000).toISOString(),
+      model: 'gemini-4-hydrogen',
+      input_tokens: 3_000,
+      cache_read_tokens: 27_000,
+      output_tokens: 600,
+      tool_calls: [{ name: 'read_file' }],
+    })}\n`,
+    'utf8'
+  );
+  await scanOnce(brainDir, cacheDbPath, {
+    conversationsDir,
+    extraConversationsDirs: [cliConvDir],
+    flushPartial: true,
+  });
+  const hybridLogs2 = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId: hybridConvId,
+    range: 'today',
+    nowMs: (nowSec + 25) * 1000,
+  });
+  const step2After = hybridLogs2.items.find((r) => r.stepIndex === 2);
+  assert.equal(step2After?.model, 'gemini-4-hydrogen-high');
+  assert.equal(step2After?.thinkingTokens, 150);
+  assert.equal(step2After?.ttftMs, 2000);
+  assert.equal(step2After?.durationMs, 6000);
+  assert.equal(step2After?.toolCallsCount, 1);
+});
+
+test('createMcpBackgroundScanner yields to live sidecar leader, coordinates single MCP leader, and updates HUD when sidecar is closed', async (t) => {
+  const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
+  const paths = resolvePaths({
+    pluginRoot: path.join(root, 'plugin'),
+    appDataDir: root,
+    geminiConfigDir: path.join(root, 'cfg'),
+  });
+  paths.brainDir = brainDir;
+  paths.telemetryCacheDb = cacheDbPath;
+  fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+
+  // Seed existing hud_telemetry.json with quota data that background HUD updates MUST preserve
+  fs.writeFileSync(
+    paths.hudTelemetryFile,
+    JSON.stringify({ quotaGemini5h: 77, quotaClaude5h: 100 }),
+    'utf8'
+  );
+
+  // Write a real transcript turn so background scan produces live telemetry
+  const convId = 'conv-mcp-bg-01';
+  writeConvLines(
+    brainDir,
+    convId,
+    `${JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date().toISOString(),
+      model: 'gemini-4-neon',
+      input_tokens: 5_000,
+      cache_read_tokens: 45_000,
+      output_tokens: 1_000,
+    })}\n`
+  );
+
+  const sidecarLeaseFile = path.join(paths.pluginDataDir, 'sidecar_leader.json');
+  let fakeNow = 1_700_000_000_000;
+  const alivePids = new Set([9001, 9002, 9003]);
+  const isPidAliveFn = (pid) => alivePids.has(pid);
+
+  // 1. Live sidecar leader exists -> MCP scanner MUST yield without scanning
+  fs.writeFileSync(
+    sidecarLeaseFile,
+    JSON.stringify({ pid: 9001, updatedAtMs: fakeNow - 1000 }),
+    'utf8'
+  );
+  assert.equal(isSidecarLeaderAlive(paths.pluginDataDir, { nowMs: fakeNow, isPidAliveFn }), true);
+
+  let scanCalls = 0;
+  const scannerA = createMcpBackgroundScanner({
+    paths,
+    pid: 9002,
+    isPidAliveFn,
+    now: () => fakeNow,
+    discoverCliLogs: false,
+    discoverExtraRoots: false,
+    scanFn: async (opts) => {
+      scanCalls += 1;
+      return scanOnce({ ...opts, flushPartial: true });
+    },
+  });
+  t.after(() => scannerA.stop());
+
+  const r1 = await scannerA.tickOnce();
+  assert.equal(r1.skipped, 'sidecar_active');
+  assert.equal(scanCalls, 0);
+
+  // 2. Sidecar closes (PID dead) -> MCP scanner A claims mcp_scanner_leader.json, scans, and refreshes HUD preserving quota
+  alivePids.delete(9001);
+  const r2 = await scannerA.tickOnce();
+  assert.equal(r2.skipped, null);
+  assert.equal(scanCalls, 1);
+
+  const hudAfter = JSON.parse(fs.readFileSync(paths.hudTelemetryFile, 'utf8'));
+  assert.equal(hudAfter.quotaGemini5h, 77, 'must preserve existing quota fields in hud_telemetry.json');
+  assert.equal(hudAfter.activeConvId, convId);
+  assert.equal(hudAfter.totalUsed, 51_000);
+  assert.equal(hudAfter.cacheHitPct, 90);
+  assert.equal(hudAfter.upstreamModelId, 'gemini-4-neon');
+
+  // 3. Second MCP process (PID 9003) sees scanner A's live lease and yields cleanly
+  let scanCallsB = 0;
+  const scannerB = createMcpBackgroundScanner({
+    paths,
+    pid: 9003,
+    isPidAliveFn,
+    now: () => fakeNow + 1000,
+    discoverCliLogs: false,
+    discoverExtraRoots: false,
+    scanFn: async () => {
+      scanCallsB += 1;
+      return { etagChanged: false };
+    },
+  });
+  t.after(() => scannerB.stop());
+
+  const r3 = await scannerB.tickOnce();
+  assert.equal(r3.skipped, 'other_mcp_leader');
+  assert.equal(scanCallsB, 0);
+
+  // 4. Stopping scanner A releases mcp_scanner_leader.json cleanly
+  scannerA.stop();
+  assert.equal(fs.existsSync(path.join(paths.pluginDataDir, 'mcp_scanner_leader.json')), false);
 });

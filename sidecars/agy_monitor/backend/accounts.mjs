@@ -4475,7 +4475,7 @@ export function createAccountManager({
     }
   }
 
-  async function readLiveEmailSafe() {
+  async function readLiveEmailSafe({ hintEmail = '' } = {}) {
     if (!activeDriver.isSupported()) {
       return { supported: false, email: '', found: false, refreshTokenHash: '' };
     }
@@ -4488,18 +4488,38 @@ export function createAccountManager({
       const parsed = JSON.parse(cleanJson);
       const refreshTokenHash = computeRefreshTokenHash(extractRefreshToken(parsed));
       let email = extractEmailFromCred(parsed);
+      let emailSource = email ? 'cred' : '';
       if (!email && refreshTokenHash) {
-        // Pure Cockpit credential payloads omit non-standard id_token_email;
-        // match by non-reversible SHA-256 refreshTokenHash in accounts_index.json.
+        // Pure Cockpit / native Antigravity 2.x credential payloads omit id_token & id_token_email;
+        // match by non-reversible SHA-256 refreshTokenHash in accounts_index.json first.
         const idx = await readIndex().catch(() => null);
         const matched = idx?.accounts?.find((a) => a && a.refreshTokenHash === refreshTokenHash);
         if (matched?.email) {
           email = sanitizeEmail(matched.email);
+          emailSource = 'rt_hash';
+        }
+      }
+      if (!email) {
+        // Fallback 1: authoritative email reported by Antigravity's official local Language Server GetUserStatus
+        const lsEmail = sanitizeEmail(hintEmail || quotaClient?.getCachedUserEmail?.() || '');
+        if (lsEmail) {
+          email = lsEmail;
+          emailSource = 'local_ls';
+        }
+      }
+      if (!email) {
+        // Fallback 2: Antigravity desktop's own app_storage.json `agy.onboarding.lastLoginUsername`
+        // (handles native logins whose refresh token differs from an OAuth-added vault entry for the same email)
+        const ob = readAppStorageOnboarding(activeDriver.getRoamingDir?.() || '');
+        if (ob?.email) {
+          email = sanitizeEmail(ob.email);
+          emailSource = 'app_storage';
         }
       }
       return {
         supported: true,
         email,
+        emailSource,
         found: true,
         refreshTokenHash,
         live: { ...live, credJson: cleanJson },
@@ -4846,7 +4866,9 @@ export function createAccountManager({
     const nowMs = now();
     const normalized = normalizeStoredQuota(rawQuotaSummary, nowMs);
     if (!normalized) return false;
-    const liveInfo = await readLiveEmailSafe();
+    const liveInfo = await readLiveEmailSafe({
+      hintEmail: typeof rawQuotaSummary?.userEmail === 'string' ? rawQuotaSummary.userEmail : '',
+    });
     if (!liveInfo.email) return false;
 
     const synced = await withStoreLock(async () => {
@@ -5040,11 +5062,32 @@ export function createAccountManager({
       return { ok: false, status: 422, error: '当前系统凭据中缺少 refresh_token，无法保存' };
     }
 
-    const email =
-      norm.email ||
-      `account-${crypto.createHash('sha1').update(norm.refreshToken).digest('hex').slice(0, 8)}@antigravity.local`;
     const liveQuota = await fetchLiveQuotaNormalized();
     const obState = readAppStorageOnboarding(activeDriver.getRoamingDir?.() || '');
+    const captureRtHash = computeRefreshTokenHash(norm.refreshToken);
+    let resolvedEmail = norm.email;
+    if (!resolvedEmail && captureRtHash) {
+      const idxPreview = await readIndex().catch(() => null);
+      const rtMatched = idxPreview?.accounts?.find((a) => a && a.refreshTokenHash === captureRtHash);
+      if (rtMatched?.email) resolvedEmail = sanitizeEmail(rtMatched.email);
+    }
+    if (!resolvedEmail) {
+      resolvedEmail = sanitizeEmail(quotaClient?.getCachedUserEmail?.() || '');
+    }
+    if (!resolvedEmail && obState?.email) {
+      resolvedEmail = sanitizeEmail(obState.email);
+    }
+    if (!resolvedEmail && norm.credObj?.token?.access_token) {
+      try {
+        const profile = await fetchGoogleProfile(norm.credObj.token.access_token);
+        if (profile?.email) resolvedEmail = sanitizeEmail(profile.email);
+      } catch {
+        // Optional userinfo fallback
+      }
+    }
+    const email =
+      resolvedEmail ||
+      `account-${crypto.createHash('sha1').update(norm.refreshToken).digest('hex').slice(0, 8)}@antigravity.local`;
     const obIsGcpTos =
       obState && obState.email === email && typeof obState.isGcpTos === 'boolean'
         ? obState.isGcpTos
@@ -5523,7 +5566,7 @@ export function createAccountManager({
           acc.updatedAtMs = nowMs;
           clearAccountErrorFields(acc);
           index.activeAccountId = acc.id;
-          const vaultUpdated = syncLiveCredentialIntoVaultLocked(acc, vault, liveInfo, nowMs);
+          const vaultUpdated = syncLiveCredentialIntoVaultLocked(acc, vault, liveInfo, nowMs, index.accounts);
           if (vaultUpdated) {
             await writeVault(vault);
           }
