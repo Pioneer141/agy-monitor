@@ -13,6 +13,16 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.6",
+    date: "2026-12-05",
+    title: "免打开多端 SQLite 直读采集、安全审查分模型独立行、2026.12 完整定价表与原生登录额度同步",
+    items: [
+      "【免打开后台采集 & 多端 SQLite 直读】`scan_worker` 升级支持直接只读解码 `conversations/*.db`（含 `-wal` NTFS 缓存绕过）提取精确输入/缓存/输出/思考 Token、耗时与上游真实 `model_id`，按 `originCascadeId` 去重分支父步骤，并自动覆盖 `antigravity-cli` / `antigravity-ide` / `antigravity-backup` 多端目录；借随宿主常驻的 `boost_mcp` 挂载轻量后台采集守护（`mcp_telemetry_daemon`，检测到侧边栏租约活跃自动让权，多窗单主防重），不点开侧边栏也能持续记账与刷新底栏 HUD。",
+      "【安全审查方案 B 与 2026.12 完整定价表】安全审查升级为按真实底层模型动态拆行（`safety-flash-lite`、`safety-gemini-4-hydrogen-sonar` 等，零硬编码并从报错日志自动学习别名），补齐 Windows 粘连 glog 切分、CLI 轮转日志发现与 `severity`/`confidence`/`fallback`/`trigger_rule` 诊断，且所有估算行均不污染右上角美元总账单；同步补齐 2026.12 全量模型定价表（修复 `gemini-4-neon` 计费偏差，支持 `carbon`/`argon` 12 月 1 日调价分界及 `hydrogen`/`helix`/`claude-5.5`/`fable-5.2`/`gpt-5.x~6.x`）。",
+      "【原生登录账号与浮窗/钩子修复】账号中心新增 4 层当前登录邮箱回退链路（`refreshTokenHash` → 本机 LS `GetUserStatus` → `app_storage.json` → 捕获期 `userinfo`），修复原生登录不含 `id_token` 时无法匹配账号与更新额度的问题；修复输入框附着浮窗深色白底闪烁与 `backdrop-filter` 导致的「用量」二级子菜单裁切及双层边框；吸纳 PR #16 为 `mastery` 进度钩子增加 `Stop` 安全网防裸标签提前停机。",
+    ],
+  },
+  {
     version: "1.4.5",
     date: "2026-12-04",
     title: "输入框风格画廊与浮窗全适配、还原全局提示词、双状态栏防重叠及 PR #15",

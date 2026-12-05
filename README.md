@@ -51,6 +51,11 @@
 
 ## 版本更新日志（Changelog）
 
+### `v1.4.6`（2026-12-05）— 免打开多端 SQLite 直读采集、安全审查分模型独立行、2026.12 完整定价表与原生登录额度同步
+- **免打开后台采集 & 多端 SQLite 直读**：`scan_worker` 直接只读解码 `conversations/*.db`（含 `-wal` NTFS 缓存绕过）提取精确 Token、思考量、耗时与上游真实模型，按 `originCascadeId` 去重分支父步骤，并自动覆盖 `antigravity-cli` / `antigravity-ide` / `antigravity-backup` 目录；复用常驻 `boost_mcp` 挂载低频后台采集守护（侧边栏活跃自动让权、多窗单主防重），无需点开侧边栏即可持续记账与更新 HUD。
+- **安全审查方案 B & 2026.12 全量定价表**：安全审查按真实底层模型拆分为独立估算行（`safety-flash-lite`、`safety-gemini-4-hydrogen-sonar` 等，支持 Windows 粘连 glog 切分、CLI 日志发现、动态模型别名学习与降级/触发诊断），**不污染主账单总额**；补齐 2026.12 全量模型定价表（修复 `gemini-4-neon` 计费偏差，补齐 `carbon`/`argon` 12 月 1 日阶梯价与 `claude-5.5` / `fable-5.2` / `gpt-5.x~6.x`）。
+- **原生登录账号识别、浮窗级联与 PR #16 修复**：补齐原生 Antigravity 登录无 `id_token` 时的 4 层邮箱识别链路，修复已登录账号额度不更新；修复输入框附着浮窗深色白底闪现与 `backdrop-filter` 引发的「用量」二级菜单裁切/双层边框；吸纳 PR #16 补齐 `Stop` 安全网防 `AGY_PROGRESS` 裸标签误停。
+
 ### `v1.4.5`（2026-12-04）— 输入框风格画廊与浮窗全适配、还原全局提示词、双状态栏防重叠及 PR #15
 - **输入框风格画廊 & AI 自定义 & 全附着浮窗适配**：「美化」页新增 **12 套内置输入框风格**、独立属性微调（圆角 / 描边 / 透明度 / 阴影）及 **AI 一键自定义创作**（内置 `composer_style_mcp` / `composer_style_cli` 与 `composer-style-creator` 技能，并修复 Windows 路径比对导致的 MCP 初始化 EOF 崩溃）；将 `/` 斜杠命令、`@` 提及、模型/权限选择器、`+` 菜单及排队消息等全部附着浮窗统一适配所选输入框风格。
 - **「其他」页还原全局 Rules 预设**：以独立卡片恢复内置预设切换、Token 计数、`导入 .md` 与 `?` 安全风控说明弹窗，极简新版与经典旧版均完整适配。

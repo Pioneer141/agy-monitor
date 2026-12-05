@@ -1,6 +1,6 @@
 {
   "name": "agy-monitor",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "type": "module",
   "license": "MIT",
   "description": "AGY Console (AGY 控制台): Antigravity context telemetry, token usage, multi-agent Mastery tracker, and theme/backdrop studio.",
