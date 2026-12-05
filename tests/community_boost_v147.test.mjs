@@ -159,6 +159,203 @@ test('sandboxMemory hook: captures 0xC0000142 & EPERM failures, ignores benign g
   assert.equal(fs.existsSync(paths.sandboxMemoryFile), false);
 });
 
+test('sandboxMemory hook: binds exact stepIdx, ignores exit-0 output & prior SYSTEM_MESSAGE 0xC0000142, and catches deferred -1073741502 crash', () => {
+  const { root, paths } = makeTempFixture({ after: () => {} });
+  try {
+    const wsDir = path.join(root, 'workspace-git');
+    const transcriptPath = path.join(root, 'transcript.jsonl');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(
+      paths.userPrefsFile,
+      JSON.stringify({ boost: { sandboxMemory: true, batchOps: true } }),
+      'utf8',
+    );
+
+    // Pure detector guards:
+    // 1. Exit code 0 mentioning 0xC0000142 (e.g. `gh release view` changelog) MUST NOT trigger
+    assert.equal(
+      detectSandboxFailure({
+        errorText: '',
+        outputText: 'Command exited with code 0.\n\nCommand output:\n自动识别 0xC0000142 / -1073741502 拦截',
+        commandLine: 'gh release view v1.4.7',
+      }),
+      null,
+    );
+    // 2. Real Antigravity format `Command exited with code -1073741502.` (space before minus!) MUST match
+    assert.equal(
+      detectSandboxFailure({
+        errorText: '',
+        outputText: 'Command exited with code -1073741502.\n\nNo output from the command.',
+        commandLine: 'moc.exe main.h',
+      })?.reasonCode,
+      'win_low_il_dll_init',
+    );
+    // 3. Self-injected SYSTEM_MESSAGE containing 0xC0000142 MUST NEVER self-trigger
+    assert.equal(
+      detectSandboxFailure({
+        errorText: '',
+        outputText: '【AGY沙盒防撞墙】上一条命令「git status」触发了Windows 低完整性 DLL 初始化失败 (0xC0000142)。',
+        commandLine: 'git add -A',
+      }),
+      null,
+    );
+
+    // Simulate real Antigravity transcript BEFORE step 10 (`git status`) is flushed:
+    // previous steps include `gh release view` mentioning 0xC0000142 AND a prior SYSTEM_MESSAGE with 0xC0000142
+    const initialLines = [
+      JSON.stringify({
+        step_index: 8,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Command exited with code 0.\n\nCommand output:\nchangelog mentions 0xC0000142 and EPERM',
+      }),
+      JSON.stringify({
+        step_index: 9,
+        source: 'SYSTEM_SDK',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: '【AGY沙盒防撞墙】上一条命令「moc.exe」触发了Windows 低完整性 DLL 初始化失败 (0xC0000142)。',
+      }),
+    ];
+    fs.writeFileSync(transcriptPath, `${initialLines.join('\n')}\n`, 'utf8');
+
+    // Step 10 (`git status`) finishes: PostToolUse runs BEFORE step 10 is flushed to transcript.jsonl!
+    evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        stepIdx: 10,
+        toolCall: { id: 'tc-10', name: 'run_command', args: { CommandLine: 'git status --short' } },
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_000_000 },
+    );
+
+    // Host flushes step 10 (`exit code 0`) into transcript.jsonl before PreInvocation
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        step_index: 10,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Command exited with code 0.\n\nCommand output:\n M README.md\n',
+      })}\n`,
+      'utf8',
+    );
+
+    // PreInvocation drains pending check for step 10 -> exit code 0 -> ZERO false positive, ZERO entries!
+    const preAfterGit = evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        lastUserInput: '推送新版本',
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_001_000 },
+    );
+    assert.deepEqual(preAfterGit, {});
+    const savedAfterGit = JSON.parse(fs.readFileSync(paths.sandboxMemoryFile, 'utf8'));
+    assert.equal(savedAfterGit.entries.length, 0);
+    assert.equal(savedAfterGit.captureCount, 0);
+
+    // Now simulate a REAL deferred crash: step 12 (`moc.exe`) runs -> PostToolUse fires pre-flush ->
+    // host flushes `Command exited with code -1073741502.` -> PreInvocation catches and injects ONCE
+    evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        stepIdx: 12,
+        toolCall: { id: 'tc-12', name: 'run_command', args: { CommandLine: 'moc.exe widget.h' } },
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_002_000 },
+    );
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        step_index: 12,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Command exited with code -1073741502.\n\nNo output from the command.',
+      })}\n`,
+      'utf8',
+    );
+
+    const preAfterCrash = evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        lastUserInput: '继续构建',
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_003_000 },
+    );
+    assert.equal(preAfterCrash.injectSteps?.length, 1);
+    assert.match(preAfterCrash.injectSteps[0].systemMessage.systemMessage, /moc\.exe/);
+
+    // Subsequent benign `git add -A` (step 14) after the injected 0xC0000142 SYSTEM_MESSAGE (step 13)
+    // MUST NOT self-trigger a feedback loop
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        step_index: 13,
+        source: 'SYSTEM_SDK',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: preAfterCrash.injectSteps[0].systemMessage.systemMessage,
+      })}\n`,
+      'utf8',
+    );
+    evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        stepIdx: 14,
+        toolCall: { id: 'tc-14', name: 'run_command', args: { CommandLine: 'git add -A' } },
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_004_000 },
+    );
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        step_index: 14,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Command exited with code 0.\n\nNo output from the command.',
+      })}\n`,
+      'utf8',
+    );
+    const preAfterGitAdd = evaluateSandboxMemoryHook(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-repro',
+        workspacePaths: [wsDir],
+        transcriptPath,
+        lastUserInput: '继续提交',
+      },
+      { pluginDataDir: paths.pluginDataDir, nowMs: 1_700_000_005_000 },
+    );
+    assert.deepEqual(preAfterGitAdd, {});
+    const finalSaved = JSON.parse(fs.readFileSync(paths.sandboxMemoryFile, 'utf8'));
+    assert.deepEqual(
+      finalSaved.entries.map((e) => e.signature),
+      ['moc.exe'],
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('nestedRules hook: loads subdir AGENTS.md/GEMINI.md once per conv, skips workspace root, blocks prompt spoofing', async (t) => {
   const { root, paths } = makeTempFixture(t);
   const repoDir = path.join(root, 'monorepo');

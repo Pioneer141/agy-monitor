@@ -24,9 +24,11 @@ import { pathToFileURL } from 'node:url';
 const MAX_ENTRIES = 40;
 const MAX_RECENT = 20;
 const MAX_CONVS = 30;
+const MAX_PENDING_CHECKS_PER_CONV = 6;
 const ENTRY_TTL_MS = 14 * 24 * 3600 * 1000;
 const PENDING_HINT_TTL_MS = 15 * 60 * 1000;
-const TRANSCRIPT_TAIL_BYTES = 20 * 1024;
+const PENDING_CHECK_TTL_MS = 5 * 60 * 1000;
+const TRANSCRIPT_TAIL_BYTES = 128 * 1024;
 
 const COMPACTION_COMMAND_RE = /^\/(?:compact|clear|reset)\b/i;
 
@@ -91,7 +93,7 @@ const SANDBOX_FAILURE_RULES = [
   {
     code: 'win_low_il_dll_init',
     label: 'Windows 低完整性 DLL 初始化失败 (0xC0000142)',
-    re: /\b(?:0x[cC]0000142|-1073741502|3221225794|STATUS_DLL_INIT_FAILED)\b|DLL initialization routine failed/i,
+    re: /\b(?:0x[cC]0000142|3221225794|STATUS_DLL_INIT_FAILED)\b|(?<![0-9])-1073741502\b|DLL initialization routine failed/i,
   },
   {
     code: 'win_low_il_sandbox',
@@ -110,8 +112,12 @@ const SANDBOX_FAILURE_RULES = [
   },
 ];
 
+const ZERO_EXIT_RE = /(?:^|\r?\n)Command exited with code 0\.?(?:\r?\n|$)/i;
+
 const EXIT_FAILURE_HINT_RE =
-  /(?:exit (?:code|status)\s*[:=]?\s*(?:-[0-9]+|[1-9][0-9]*)|"isError"\s*:\s*true|Command failed|terminated with|returned non-zero|0x[cC]0000142|-1073741502|STATUS_DLL_INIT_FAILED)/i;
+  /(?:command\s+exited\s+with\s+code\s+(?:-[1-9][0-9]*|[1-9][0-9]*)|exit(?:ed)?\s+(?:with\s+)?(?:code|status)\s*[:=]?\s*(?:-[1-9][0-9]*|[1-9][0-9]*)|"isError"\s*:\s*true|Command failed|terminated with|returned non-zero)/i;
+
+const SELF_INJECTED_MARKER_RE = /【AGY沙盒防撞墙(?:记忆)?】/;
 
 function readJsonSafe(filePath) {
   try {
@@ -311,22 +317,33 @@ export function extractCommandSignature(rawCommandLine) {
 }
 
 /**
- * Inspect error + optional transcript tail output to detect a genuine sandbox / Low-IL failure.
+ * Inspect error + exact tool step output to detect a genuine sandbox / Low-IL failure.
  */
 export function detectSandboxFailure({ errorText = '', outputText = '', commandLine = '' } = {}) {
   const errStr = String(errorText || '').trim();
   const outStr = String(outputText || '').trim();
   const sigInfo = extractCommandSignature(commandLine);
 
+  // Never treat our own injected system reminder text as a command failure
+  if (!errStr && SELF_INJECTED_MARKER_RE.test(outStr)) {
+    return null;
+  }
+
   // Guard against false positives when read-only search commands simply print source text like "EPERM"
   if (!errStr && READONLY_SEARCH_BIN_RE.test(sigInfo.bin.replace(/\.exe$/i, ''))) {
+    return null;
+  }
+
+  // A command that explicitly exited with code 0 (and no host error) is never a sandbox crash,
+  // even if its stdout prints documentation/changelogs mentioning 0xC0000142 or EPERM.
+  if (!errStr && ZERO_EXIT_RE.test(outStr)) {
     return null;
   }
 
   const combined = errStr ? `${errStr}\n${outStr}` : outStr;
   if (!combined) return null;
 
-  // If no explicit `error` field from host, require an exit/failure indicator in output alongside the marker
+  // If no explicit `error` field from host, require a real non-zero exit/failure indicator in output
   if (!errStr && !EXIT_FAILURE_HINT_RE.test(outStr)) {
     return null;
   }
@@ -345,11 +362,49 @@ export function detectSandboxFailure({ errorText = '', outputText = '', commandL
   return null;
 }
 
-function readTranscriptTailForToolCall(transcriptPath, toolCallId) {
-  if (!transcriptPath || typeof transcriptPath !== 'string') return '';
+function parseStepIdx(raw) {
+  if (Number.isInteger(raw) && raw >= 0) return raw;
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (Number.isInteger(n) && n >= 0) return n;
+  }
+  return -1;
+}
+
+function isToolResultTranscriptEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const type = String(entry.type || '').toUpperCase();
+  const source = String(entry.source || '').toUpperCase();
+  if (
+    type === 'SYSTEM_MESSAGE' ||
+    type === 'PLANNER_RESPONSE' ||
+    type === 'USER_INPUT' ||
+    source === 'SYSTEM_SDK' ||
+    source === 'USER_EXPLICIT'
+  ) {
+    return false;
+  }
+  return typeof entry.content === 'string';
+}
+
+/**
+ * Strictly locate the exact transcript tool-result record for a specific `stepIdx`
+ * (or legacy `toolCallId`). NEVER falls back to arbitrary trailing lines, preventing
+ * cross-step pollution and self-triggered feedback loops from prior SYSTEM_MESSAGE rows.
+ */
+function readTranscriptOutputForStep(transcriptPath, { stepIdx = -1, toolCallId = '' } = {}) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') {
+    return { found: false, content: '' };
+  }
+  const hasStepIdx = Number.isInteger(stepIdx) && stepIdx >= 0;
+  const hasToolCallId = Boolean(toolCallId && typeof toolCallId === 'string');
+  if (!hasStepIdx && !hasToolCallId) {
+    return { found: false, content: '' };
+  }
+
   try {
     const st = fs.statSync(transcriptPath);
-    if (!st.isFile() || st.size <= 0) return '';
+    if (!st.isFile() || st.size <= 0) return { found: false, content: '' };
     const bytesToRead = Math.min(st.size, TRANSCRIPT_TAIL_BYTES);
     const fd = fs.openSync(transcriptPath, 'r');
     try {
@@ -357,20 +412,29 @@ function readTranscriptTailForToolCall(transcriptPath, toolCallId) {
       fs.readSync(fd, buf, 0, bytesToRead, st.size - bytesToRead);
       const raw = buf.toString('utf8');
       const lines = raw.split(/\r?\n/).filter(Boolean);
-      // Prefer the line referencing this exact toolCallId if present; otherwise inspect the last 4 lines
-      if (toolCallId) {
-        for (let i = lines.length - 1; i >= 0; i -= 1) {
-          if (lines[i].includes(toolCallId)) {
-            return lines[i];
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i];
+        let parsed = null;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!isToolResultTranscriptEntry(parsed)) continue;
+        if (hasStepIdx) {
+          if (Number(parsed.step_index) === stepIdx) {
+            return { found: true, content: parsed.content };
           }
+        } else if (hasToolCallId && line.includes(toolCallId)) {
+          return { found: true, content: parsed.content };
         }
       }
-      return lines.slice(-4).join('\n');
+      return { found: false, content: '' };
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return '';
+    return { found: false, content: '' };
   }
 }
 
@@ -387,6 +451,27 @@ function loadMemoryState(filePath, nowMs) {
     for (const [cid, item] of Object.entries(raw.pendingConvHints)) {
       if (item && Number(item.atMs || 0) >= nowMs - PENDING_HINT_TTL_MS) {
         pendingConvHints[cid] = item;
+      }
+    }
+  }
+
+  const pendingChecks = {};
+  if (raw?.pendingChecks && typeof raw.pendingChecks === 'object') {
+    for (const [cid, list] of Object.entries(raw.pendingChecks)) {
+      if (!Array.isArray(list)) continue;
+      const valid = list
+        .filter(
+          (item) =>
+            item &&
+            Number.isInteger(item.stepIdx) &&
+            item.stepIdx >= 0 &&
+            typeof item.commandLine === 'string' &&
+            item.commandLine &&
+            Number(item.atMs || 0) >= nowMs - PENDING_CHECK_TTL_MS,
+        )
+        .slice(-MAX_PENDING_CHECKS_PER_CONV);
+      if (valid.length > 0) {
+        pendingChecks[cid] = valid;
       }
     }
   }
@@ -409,9 +494,56 @@ function loadMemoryState(filePath, nowMs) {
     hintCount: Math.max(0, Number(raw?.hintCount || 0)),
     entries,
     pendingConvHints,
+    pendingChecks,
     hintedConvs,
     recent,
   };
+}
+
+function recordSandboxHit(state, { hit, workspaceKey, convId, nowMs }) {
+  const entryKey = `${workspaceKey || '*'}|${hit.signature}`;
+  const existing = state.entries.find((e) => e.key === entryKey);
+  if (existing) {
+    existing.hits = Math.max(1, Number(existing.hits || 0)) + 1;
+    existing.lastSeenAtMs = nowMs;
+    existing.reasonCode = hit.reasonCode;
+    existing.reasonLabel = hit.reasonLabel;
+    existing.commandPreview = hit.commandPreview;
+  } else {
+    state.entries.unshift({
+      key: entryKey,
+      signature: hit.signature,
+      bin: hit.bin,
+      workspace: workspaceKey,
+      reasonCode: hit.reasonCode,
+      reasonLabel: hit.reasonLabel,
+      commandPreview: hit.commandPreview,
+      hits: 1,
+      firstSeenAtMs: nowMs,
+      lastSeenAtMs: nowMs,
+    });
+  }
+  state.entries.sort((a, b) => Number(b.lastSeenAtMs || 0) - Number(a.lastSeenAtMs || 0));
+  state.entries = state.entries.slice(0, MAX_ENTRIES);
+  state.captureCount += 1;
+  state.updatedAtMs = nowMs;
+  state.pendingConvHints[convId] = {
+    signature: hit.signature,
+    reasonCode: hit.reasonCode,
+    reasonLabel: hit.reasonLabel,
+    atMs: nowMs,
+  };
+  state.recent = [
+    {
+      ts: nowMs,
+      convId: convId.slice(0, 36),
+      signature: hit.signature,
+      reasonCode: hit.reasonCode,
+      reasonLabel: hit.reasonLabel,
+      commandPreview: hit.commandPreview,
+    },
+    ...state.recent,
+  ].slice(0, MAX_RECENT);
 }
 
 function isGlobalLowIlEntry(entry) {
@@ -485,59 +617,53 @@ export function evaluateSandboxMemoryHook(
     if (!commandLine) return {};
 
     const errorText = typeof payload?.error === 'string' ? payload.error : '';
+    const stepIdx = parseStepIdx(payload?.stepIdx);
+    const toolCallId = typeof payload?.toolCall?.id === 'string' ? payload.toolCall.id : '';
+
+    // 1. Direct detection when host `error` already carries a sandbox signature
     let hit = detectSandboxFailure({ errorText, outputText: '', commandLine });
-    if (!hit && payload?.transcriptPath) {
-      const tail = readTranscriptTailForToolCall(payload.transcriptPath, payload?.toolCall?.id || '');
-      hit = detectSandboxFailure({ errorText, outputText: tail, commandLine });
+    if (hit) {
+      const state = loadMemoryState(stateFile, nowMs);
+      recordSandboxHit(state, { hit, workspaceKey, convId, nowMs });
+      writeJsonAtomicSync(stateFile, state);
+      return {};
     }
-    if (!hit) return {};
 
-    const state = loadMemoryState(stateFile, nowMs);
-    const entryKey = `${workspaceKey || '*'}|${hit.signature}`;
-    const existing = state.entries.find((e) => e.key === entryKey);
-    if (existing) {
-      existing.hits = Math.max(1, Number(existing.hits || 0)) + 1;
-      existing.lastSeenAtMs = nowMs;
-      existing.reasonCode = hit.reasonCode;
-      existing.reasonLabel = hit.reasonLabel;
-      existing.commandPreview = hit.commandPreview;
-    } else {
-      state.entries.unshift({
-        key: entryKey,
-        signature: hit.signature,
-        bin: hit.bin,
-        workspace: workspaceKey,
-        reasonCode: hit.reasonCode,
-        reasonLabel: hit.reasonLabel,
-        commandPreview: hit.commandPreview,
-        hits: 1,
-        firstSeenAtMs: nowMs,
-        lastSeenAtMs: nowMs,
+    // 2. If the exact step is already flushed in transcript.jsonl, inspect ONLY that step
+    if (payload?.transcriptPath && (stepIdx >= 0 || toolCallId)) {
+      const stepRec = readTranscriptOutputForStep(payload.transcriptPath, { stepIdx, toolCallId });
+      if (stepRec.found) {
+        hit = detectSandboxFailure({ errorText, outputText: stepRec.content, commandLine });
+        if (hit) {
+          const state = loadMemoryState(stateFile, nowMs);
+          recordSandboxHit(state, { hit, workspaceKey, convId, nowMs });
+          writeJsonAtomicSync(stateFile, state);
+        }
+        return {};
+      }
+    }
+
+    // 3. Antigravity runs PostToolUse BEFORE committing the step output to transcript.jsonl
+    //    (so overwriteResult can apply). Queue the exact stepIdx for deferred verification in
+    //    the immediately following PreInvocation once the step output is flushed to disk.
+    if (stepIdx >= 0) {
+      const sigInfo = extractCommandSignature(commandLine);
+      if (!errorText && READONLY_SEARCH_BIN_RE.test(sigInfo.bin.replace(/\.exe$/i, ''))) {
+        return {};
+      }
+      const state = loadMemoryState(stateFile, nowMs);
+      const list = Array.isArray(state.pendingChecks[convId]) ? state.pendingChecks[convId] : [];
+      const filtered = list.filter((item) => item.stepIdx !== stepIdx);
+      filtered.push({
+        stepIdx,
+        commandLine: commandLine.slice(0, 240),
+        errorText: errorText.slice(0, 400),
+        workspaceKey,
+        atMs: nowMs,
       });
+      state.pendingChecks[convId] = filtered.slice(-MAX_PENDING_CHECKS_PER_CONV);
+      writeJsonAtomicSync(stateFile, state);
     }
-    state.entries.sort((a, b) => Number(b.lastSeenAtMs || 0) - Number(a.lastSeenAtMs || 0));
-    state.entries = state.entries.slice(0, MAX_ENTRIES);
-    state.captureCount += 1;
-    state.updatedAtMs = nowMs;
-    state.pendingConvHints[convId] = {
-      signature: hit.signature,
-      reasonCode: hit.reasonCode,
-      reasonLabel: hit.reasonLabel,
-      atMs: nowMs,
-    };
-    state.recent = [
-      {
-        ts: nowMs,
-        convId: convId.slice(0, 36),
-        signature: hit.signature,
-        reasonCode: hit.reasonCode,
-        reasonLabel: hit.reasonLabel,
-        commandPreview: hit.commandPreview,
-      },
-      ...state.recent,
-    ].slice(0, MAX_RECENT);
-
-    writeJsonAtomicSync(stateFile, state);
     return {};
   }
 
@@ -549,12 +675,40 @@ export function evaluateSandboxMemoryHook(
     if (!fs.existsSync(stateFile)) return {};
 
     const state = loadMemoryState(stateFile, nowMs);
+    let stateDirty = false;
+
+    // Drain any deferred PostToolUse step checks now that the host has flushed transcript.jsonl
+    const queuedChecks = Array.isArray(state.pendingChecks[convId]) ? state.pendingChecks[convId] : [];
+    if (queuedChecks.length > 0) {
+      delete state.pendingChecks[convId];
+      stateDirty = true;
+      if (payload?.transcriptPath) {
+        for (const item of queuedChecks) {
+          const stepRec = readTranscriptOutputForStep(payload.transcriptPath, { stepIdx: item.stepIdx });
+          if (!stepRec.found) continue;
+          const hit = detectSandboxFailure({
+            errorText: item.errorText || '',
+            outputText: stepRec.content,
+            commandLine: item.commandLine,
+          });
+          if (hit) {
+            recordSandboxHit(state, {
+              hit,
+              workspaceKey: item.workspaceKey || workspaceKey,
+              convId,
+              nowMs,
+            });
+          }
+        }
+      }
+    }
+
     const hasBatchOps = prefs?.boost?.batchOps === true;
     const altAdvice = hasBatchOps
       ? '优先改用中等权限的 `boost_run_checks` 执行，或明确向用户请求非沙盒/提权执行'
       : '请勿在受限沙盒中原样重试，直接说明受限原因并请求用户批准非沙盒执行';
 
-    // Case 1: Immediate post-failure hint right after PostToolUse captured a sandbox wall
+    // Case 1: Immediate post-failure hint right after PostToolUse/deferred check captured a sandbox wall
     const pending = state.pendingConvHints[convId];
     if (pending && pending.signature) {
       delete state.pendingConvHints[convId];
@@ -580,10 +734,14 @@ export function evaluateSandboxMemoryHook(
 
     // Case 2: Proactive one-shot reminder per conversation for known workspace sandbox-failing commands
     const activeEntries = buildActiveEntriesForWorkspace(state.entries, workspaceKey);
-    if (activeEntries.length === 0) return {};
+    if (activeEntries.length === 0) {
+      if (stateDirty) writeJsonAtomicSync(stateFile, state);
+      return {};
+    }
     const sigHash = hashSignatures(activeEntries);
     const prevHint = state.hintedConvs[convId];
     if (prevHint && prevHint.sigHash === sigHash) {
+      if (stateDirty) writeJsonAtomicSync(stateFile, state);
       return {};
     }
 

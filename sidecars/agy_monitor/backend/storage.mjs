@@ -15,6 +15,7 @@ import {
   resolveActiveComposerStyleId,
 } from './composer_styles.mjs';
 import { normalizeAmbientConfig } from './ambient_effects.mjs';
+import { DEFAULT_NOTIFY_CONFIG, normalizeNotifyConfig } from './alert_notifier.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
@@ -199,6 +200,7 @@ function defaultPrefs() {
     boost: { ...DEFAULT_BOOST_CONFIG },
     proxy: { ...DEFAULT_PROXY_CONFIG, enabled: false },
     geminiNet: { ...DEFAULT_GEMINI_NET_CONFIG },
+    notify: normalizeNotifyConfig(DEFAULT_NOTIFY_CONFIG),
     memoryGuard: {
       autoTrimEnabled: true,
       thresholdMb: 1800,
@@ -657,6 +659,7 @@ export function createStorage(paths) {
         : { ...DEFAULT_PROXY_CONFIG, enabled: !getAntiBanPolicy(resolvedAntiBanLevel).blockProxy };
     const proxy = normalizeProxyConfig(rawProxy);
     const geminiNet = normalizeGeminiNetConfig(raw.geminiNet);
+    const notify = normalizeNotifyConfig(raw.notify);
 
     const rawGuard = raw.memoryGuard && typeof raw.memoryGuard === 'object' ? raw.memoryGuard : {};
     const memoryGuard = {
@@ -697,6 +700,7 @@ export function createStorage(paths) {
       boost,
       proxy,
       geminiNet,
+      notify,
       memoryGuard,
     };
   }
@@ -1032,6 +1036,25 @@ export function createStorage(paths) {
                     : current.geminiNet.clashSecret,
             }
           : current.geminiNet;
+        const rawNotifyPatch = patch.notify && typeof patch.notify === 'object' ? patch.notify : null;
+        const mergedNotify = rawNotifyPatch
+          ? normalizeNotifyConfig({
+              ...current.notify,
+              ...rawNotifyPatch,
+              webhookSecret:
+                rawNotifyPatch.clearWebhookSecret === true
+                  ? ''
+                  : typeof rawNotifyPatch.webhookSecret === 'string' && rawNotifyPatch.webhookSecret.trim()
+                    ? rawNotifyPatch.webhookSecret.trim()
+                    : current.notify?.webhookSecret || '',
+              events: {
+                ...(current.notify?.events || DEFAULT_NOTIFY_CONFIG.events),
+                ...(rawNotifyPatch.events && typeof rawNotifyPatch.events === 'object'
+                  ? rawNotifyPatch.events
+                  : {}),
+              },
+            })
+          : current.notify;
         const mergedAntiBanProfiles =
           patch.antiBanProfiles && typeof patch.antiBanProfiles === 'object'
             ? { ...current.antiBanProfiles, ...patch.antiBanProfiles }
@@ -1057,6 +1080,7 @@ export function createStorage(paths) {
           boost: mergedBoost,
           proxy: mergedProxy,
           geminiNet: mergedGeminiNet,
+          notify: mergedNotify,
           memoryGuard: mergedGuard,
         });
         await atomicWriteJson(paths.userPrefsFile, next);

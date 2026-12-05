@@ -88,6 +88,9 @@ namespace AgyDesktopPetExtension
         public int? quotaGeminiWeekly = null;
         public int? quotaClaude5h = null;
         public int? quotaClaudeWeekly = null;
+        public long alertBubbleTs = 0;
+        public string alertBubbleText = "";
+        public double alertBubbleDurationSec = 10.0;
         public List<SessionProgressItem> sessionProgress = new List<SessionProgressItem>();
     }
 
@@ -591,6 +594,7 @@ namespace AgyDesktopPetExtension
         private DateTime _bubbleUntilUtc = DateTime.MinValue;
         private string _lastAutoAgentState = "";
         private string _lastShownTurnSig = "";
+        private long _lastAlertBubbleTs = 0;
         private bool _hasInitialTurnBaseline = false;
         private string _renderedKindKey = "";
         private bool _positionInitialized = false;
@@ -1149,14 +1153,22 @@ namespace AgyDesktopPetExtension
                 ? string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}", _telemetry.latestStepAtMs, _telemetry.latestInputTokens, _telemetry.latestOutputTokens)
                 : "";
             bool newTurnArrived = !string.IsNullOrEmpty(turnSig) && !string.Equals(turnSig, _lastShownTurnSig, StringComparison.Ordinal);
-            if (templateChanged && _petConfig.showSpeechBubble)
+            bool alertTriggered = false;
+            if (_telemetry != null && _telemetry.alertBubbleTs > 0 && _telemetry.alertBubbleTs != _lastAlertBubbleTs && !string.IsNullOrEmpty(_telemetry.alertBubbleText))
+            {
+                _lastAlertBubbleTs = _telemetry.alertBubbleTs;
+                alertTriggered = true;
+                double dur = _telemetry.alertBubbleDurationSec > 2.0 ? _telemetry.alertBubbleDurationSec : 10.0;
+                ShowBubble(_telemetry.alertBubbleText, dur, true);
+            }
+            if (templateChanged && _petConfig.showSpeechBubble && !alertTriggered)
             {
                 ShowBubble(RenderBubbleTemplate(curTpl), 5.0, true);
             }
             if (newTurnArrived)
             {
                 _lastShownTurnSig = turnSig;
-                if (_hasInitialTurnBaseline && _petConfig.showSpeechBubble && !templateChanged)
+                if (_hasInitialTurnBaseline && _petConfig.showSpeechBubble && !templateChanged && !alertTriggered)
                 {
                     ShowBubble(RenderBubbleTemplate(curTpl), 6.2, true);
                 }
@@ -1174,7 +1186,7 @@ namespace AgyDesktopPetExtension
                 {
                     EnsureActiveAnimationRate();
                 }
-                if (_petConfig.showSpeechBubble && !newTurnArrived && !templateChanged)
+                if (_petConfig.showSpeechBubble && !newTurnArrived && !templateChanged && !alertTriggered)
                 {
                     if (curState == "running")
                     {
@@ -5285,6 +5297,18 @@ namespace AgyDesktopPetExtension
                         });
                     }
                 }
+                long alertTs = 0L;
+                string alertText = "";
+                double alertDur = 10.0;
+                object rawAlertObj;
+                if (doc.TryGetValue("alertBubble", out rawAlertObj) && rawAlertObj is Dictionary<string, object>)
+                {
+                    var ad = (Dictionary<string, object>)rawAlertObj;
+                    alertTs = Math.Max(0L, ReadLong(ad, "ts", 0L));
+                    alertText = ReadString(ad, "text", "");
+                    double? dVal = ReadNullableDouble(ad, "durationSec");
+                    if (dVal.HasValue && dVal.Value >= 2.0 && dVal.Value <= 30.0) alertDur = dVal.Value;
+                }
                 _telemetry = new PetTelemetry
                 {
                     percent = ClampInt(ReadInt(doc, "percent", 0), 0, 999),
@@ -5301,6 +5325,9 @@ namespace AgyDesktopPetExtension
                     quotaGeminiWeekly = ReadNullableInt(doc, "quotaGeminiWeekly"),
                     quotaClaude5h = ReadNullableInt(doc, "quotaClaude5h"),
                     quotaClaudeWeekly = ReadNullableInt(doc, "quotaClaudeWeekly"),
+                    alertBubbleTs = alertTs,
+                    alertBubbleText = alertText,
+                    alertBubbleDurationSec = alertDur,
                     sessionProgress = spList
                 };
             }

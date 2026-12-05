@@ -61,6 +61,7 @@ export const OPTIONAL_BOOST_KEYS = Object.freeze([
   'quotaAutoResume',
   'sandboxMemory',
   'nestedRules',
+  'shellSnapshot',
   'chatUxBoost',
 ]);
 
@@ -83,6 +84,7 @@ export const DEFAULT_BOOST_CONFIG = Object.freeze({
   quotaAutoResume: false,
   sandboxMemory: false,
   nestedRules: false,
+  shellSnapshot: false,
   chatUxBoost: false,
 });
 
@@ -149,6 +151,7 @@ export function normalizeBoostConfig(raw) {
     sessionHandoff: raw.sessionHandoff === true,
     sandboxMemory: raw.sandboxMemory === true,
     nestedRules: raw.nestedRules === true,
+    shellSnapshot: raw.shellSnapshot === true,
     chatUxBoost: raw.chatUxBoost === true,
   };
 }
@@ -3139,6 +3142,46 @@ export function readNestedRulesStatus({ stateFile, hooksFile, enabled = false } 
     blockedCount,
     activeConversations,
     updatedAtMs,
+    recent,
+  };
+}
+
+export function readOutputSlimStatus({ statsFile, hooksFile, enabled = false } = {}) {
+  let hookEnabledInFile = false;
+  if (hooksFile && fsSync.existsSync(hooksFile)) {
+    try {
+      const parsedHooks = JSON.parse(fsSync.readFileSync(hooksFile, 'utf8'));
+      const entry = parsedHooks?.['agy-output-slim'];
+      hookEnabledInFile = Boolean(entry && entry.enabled !== false);
+    } catch {
+      hookEnabledInFile = false;
+    }
+  }
+  let totalIntercepted = 0;
+  let totalSlimmed = 0;
+  let totalSavedBytes = 0;
+  let recent = [];
+  if (statsFile && fsSync.existsSync(statsFile)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(statsFile, 'utf8'));
+      totalIntercepted = Math.max(0, Number(parsed?.totalIntercepted) || 0);
+      totalSlimmed = Math.max(0, Number(parsed?.totalSlimmed) || 0);
+      totalSavedBytes = Math.max(0, Number(parsed?.totalSavedBytes) || 0);
+      if (Array.isArray(parsed?.recent)) {
+        recent = parsed.recent.slice(0, 8);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    ok: true,
+    enabled: Boolean(enabled),
+    hookEnabledInFile,
+    totalIntercepted,
+    totalSlimmed,
+    totalSavedBytes,
+    estSavedTokens: Math.round(totalSavedBytes / 3.5),
     recent,
   };
 }

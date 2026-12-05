@@ -103,6 +103,34 @@ export function createOtherHub({
   const proxyHintEl = document.getElementById("otherProxyHint");
 
   const gnetBadgeEl = document.getElementById("otherGeminiNetBadge");
+
+  // Notify & Mobile Webhook Push DOM
+  const notifyBadgeEl = document.getElementById("otherNotifyBadge");
+  const burnAlertToggleEl = document.getElementById("otherBurnAlertToggle");
+  const desktopNotifyCheckEl = document.getElementById("otherDesktopNotifyCheck");
+  const petBubbleAlertCheckEl = document.getElementById("otherPetBubbleAlertCheck");
+  const webhookEnabledCheckEl = document.getElementById("otherWebhookEnabledCheck");
+  const webhookConfigPanelEl = document.getElementById("otherWebhookConfigPanel");
+  const webhookChannelSelectEl = document.getElementById("otherWebhookChannelSelect");
+  const webhookUrlInputEl = document.getElementById("otherWebhookUrlInput");
+  const webhookSecretInputEl = document.getElementById("otherWebhookSecretInput");
+  const notifyEventDoneEl = document.getElementById("otherNotifyEventDone");
+  const notifyEventApprovalEl = document.getElementById("otherNotifyEventApproval");
+  const notifyEventBurnEl = document.getElementById("otherNotifyEventBurn");
+  const notifySaveBtnEl = document.getElementById("otherNotifySaveBtn");
+  const notifyTestBtnEl = document.getElementById("otherNotifyTestBtn");
+
+  // Installed Plugins Security & Token Tax Audit DOM
+  const pluginAuditBadgeEl = document.getElementById("otherPluginAuditBadge");
+  const pluginAuditBtnEl = document.getElementById("otherPluginAuditBtn");
+  const pluginAuditModalEl = document.getElementById("pluginAuditModal");
+  const pluginAuditScannedAtEl = document.getElementById("pluginAuditScannedAt");
+  const pluginAuditSummaryEl = document.getElementById("pluginAuditSummary");
+  const pluginAuditListEl = document.getElementById("pluginAuditList");
+  const pluginAuditRescanBtnEl = document.getElementById("pluginAuditRescanBtn");
+  const pluginAuditCloseEls = pluginAuditModalEl
+    ? pluginAuditModalEl.querySelectorAll("[data-plugin-audit-close]")
+    : [];
   const gnetModeGroup = document.getElementById("otherGeminiNodeModeGroup");
   const gnetModeNoteEl = document.getElementById("otherGeminiNetModeNote");
   const gnetDisableQuicInput = document.getElementById("otherGeminiDisableQuicToggle");
@@ -171,6 +199,10 @@ export function createOtherHub({
   let busyGnet = false;
   let busyGnetCheckup = false;
   let busyGnetClash = false;
+  let busyNotify = false;
+  let busyNotifyTest = false;
+  let notifyUrlDirty = false;
+  let busyPluginAudit = false;
   let busyUninstall = false;
   let uninstallDone = false;
   let uninstallMessage = "";
@@ -204,6 +236,18 @@ export function createOtherHub({
     geminiComparison: null,
     geminiOverride: null,
     geminiClashResult: null,
+    notify: {
+      burnAlertEnabled: true,
+      desktopNotifyEnabled: true,
+      petBubbleAlertEnabled: true,
+      webhookEnabled: false,
+      webhookChannel: "feishu",
+      webhookUrl: "",
+      hasWebhookSecret: false,
+      burnThresholdK: 300,
+      events: { taskDone: true, waitingApproval: true, burnAlert: true },
+    },
+    pluginAudit: null,
     quotaQueryEnabled: true,
     liteMode: false,
     compliance: {
@@ -359,9 +403,87 @@ export function createOtherHub({
     }
   }
 
+  function renderNotifyAndAudit() {
+    const n = state.notify || {};
+    if (burnAlertToggleEl) {
+      burnAlertToggleEl.checked = n.burnAlertEnabled !== false;
+      burnAlertToggleEl.disabled = busyNotify;
+    }
+    if (desktopNotifyCheckEl) {
+      desktopNotifyCheckEl.checked = n.desktopNotifyEnabled !== false;
+      desktopNotifyCheckEl.disabled = busyNotify || n.burnAlertEnabled === false;
+    }
+    if (petBubbleAlertCheckEl) {
+      petBubbleAlertCheckEl.checked = n.petBubbleAlertEnabled !== false;
+      petBubbleAlertCheckEl.disabled = busyNotify || n.burnAlertEnabled === false;
+    }
+    if (webhookEnabledCheckEl) {
+      webhookEnabledCheckEl.checked = Boolean(n.webhookEnabled);
+      webhookEnabledCheckEl.disabled = busyNotify;
+    }
+    if (webhookConfigPanelEl) {
+      webhookConfigPanelEl.hidden = !Boolean(n.webhookEnabled);
+    }
+    if (webhookChannelSelectEl) {
+      webhookChannelSelectEl.value = n.webhookChannel || "feishu";
+      webhookChannelSelectEl.disabled = busyNotify;
+    }
+    if (webhookUrlInputEl && !notifyUrlDirty) {
+      webhookUrlInputEl.value = n.webhookUrl || "";
+    }
+    if (webhookSecretInputEl) {
+      webhookSecretInputEl.placeholder = n.hasWebhookSecret
+        ? "已配置签名密钥（留空保持不变，输入新值可覆盖）"
+        : "可选：签名密钥（飞书/钉钉加签）";
+    }
+    if (notifyEventDoneEl) notifyEventDoneEl.checked = n.events?.taskDone !== false;
+    if (notifyEventApprovalEl) notifyEventApprovalEl.checked = n.events?.waitingApproval !== false;
+    if (notifyEventBurnEl) notifyEventBurnEl.checked = n.events?.burnAlert !== false;
+    if (notifySaveBtnEl) notifySaveBtnEl.disabled = busyNotify;
+    if (notifyTestBtnEl) {
+      notifyTestBtnEl.disabled = busyNotify || busyNotifyTest;
+      notifyTestBtnEl.textContent = busyNotifyTest ? "发送中…" : "发送测试";
+    }
+    if (notifyBadgeEl) {
+      if (n.webhookEnabled && n.webhookUrl) {
+        notifyBadgeEl.className = "other-status-pill is-on";
+        notifyBadgeEl.textContent = "推送已开启";
+      } else if (n.burnAlertEnabled !== false) {
+        notifyBadgeEl.className = "other-status-pill is-info";
+        notifyBadgeEl.textContent = "预警开启";
+      } else {
+        notifyBadgeEl.className = "other-status-pill is-muted";
+        notifyBadgeEl.textContent = "已关闭";
+      }
+    }
+
+    if (pluginAuditBadgeEl) {
+      const s = state.pluginAudit?.summary;
+      if (busyPluginAudit) {
+        pluginAuditBadgeEl.className = "other-status-pill is-muted";
+        pluginAuditBadgeEl.textContent = "体检中…";
+      } else if (s) {
+        if (s.highRiskCount > 0) {
+          pluginAuditBadgeEl.className = "other-status-pill is-off";
+          pluginAuditBadgeEl.textContent = `${s.highRiskCount} 项高风险`;
+        } else if (s.mediumRiskCount > 0) {
+          pluginAuditBadgeEl.className = "other-status-pill is-warn";
+          pluginAuditBadgeEl.textContent = `${s.pluginCount} 插件 · ${s.totalFirstTurnTokens} tok`;
+        } else {
+          pluginAuditBadgeEl.className = "other-status-pill is-on";
+          pluginAuditBadgeEl.textContent = `${s.pluginCount} 插件安全`;
+        }
+      }
+    }
+    if (pluginAuditBtnEl) {
+      pluginAuditBtnEl.disabled = busyPluginAudit;
+    }
+  }
+
   function render() {
     renderProxy();
     renderGeminiNet();
+    renderNotifyAndAudit();
     const abPolicy = buildAntiBanPolicyLocal(state.antiBanLevel);
     const antiBanEnabled = abPolicy.enabled;
     const quotaLockedByAntiBan = abPolicy.blockActiveQuotaRpc;
@@ -1518,11 +1640,318 @@ export function createOtherHub({
     cleanups.push(() => docRef.removeEventListener("keydown", onUninstallKeyDown));
   }
 
+  async function saveNotifyPatch(patch, successMsg = "") {
+    if (busyNotify || destroyed) return false;
+    busyNotify = true;
+    renderNotifyAndAudit();
+    try {
+      const res = await requestJson("/api/preferences/notify", {
+        method: "POST",
+        body: JSON.stringify({ notify: patch }),
+      });
+      if (destroyed) return false;
+      if (res?.notify) {
+        state.notify = { ...state.notify, ...res.notify };
+      }
+      notifyUrlDirty = false;
+      if (webhookSecretInputEl) webhookSecretInputEl.value = "";
+      if (successMsg) onToast?.(successMsg, "success");
+      return true;
+    } catch (err) {
+      if (destroyed) return false;
+      onToast?.(err?.message || "保存预警与推送配置失败", "error");
+      return false;
+    } finally {
+      busyNotify = false;
+      renderNotifyAndAudit();
+    }
+  }
+
+  function collectNotifyFormPayload() {
+    const rawSecret = webhookSecretInputEl ? webhookSecretInputEl.value.trim() : "";
+    return {
+      burnAlertEnabled: Boolean(burnAlertToggleEl?.checked),
+      desktopNotifyEnabled: Boolean(desktopNotifyCheckEl?.checked),
+      petBubbleAlertEnabled: Boolean(petBubbleAlertCheckEl?.checked),
+      webhookEnabled: Boolean(webhookEnabledCheckEl?.checked),
+      webhookChannel: webhookChannelSelectEl?.value || "feishu",
+      webhookUrl: webhookUrlInputEl ? webhookUrlInputEl.value.trim() : state.notify.webhookUrl || "",
+      ...(rawSecret ? { webhookSecret: rawSecret } : {}),
+      events: {
+        taskDone: Boolean(notifyEventDoneEl?.checked),
+        waitingApproval: Boolean(notifyEventApprovalEl?.checked),
+        burnAlert: Boolean(notifyEventBurnEl?.checked),
+      },
+    };
+  }
+
+  if (burnAlertToggleEl) {
+    const onBurnToggle = () =>
+      void saveNotifyPatch(
+        { burnAlertEnabled: Boolean(burnAlertToggleEl.checked) },
+        burnAlertToggleEl.checked ? "已开启异常烧额多端预警" : "已关闭异常烧额多端预警",
+      );
+    burnAlertToggleEl.addEventListener("change", onBurnToggle);
+    cleanups.push(() => burnAlertToggleEl.removeEventListener("change", onBurnToggle));
+  }
+  if (desktopNotifyCheckEl) {
+    const onDeskChange = () =>
+      void saveNotifyPatch({ desktopNotifyEnabled: Boolean(desktopNotifyCheckEl.checked) });
+    desktopNotifyCheckEl.addEventListener("change", onDeskChange);
+    cleanups.push(() => desktopNotifyCheckEl.removeEventListener("change", onDeskChange));
+  }
+  if (petBubbleAlertCheckEl) {
+    const onPetChange = () =>
+      void saveNotifyPatch({ petBubbleAlertEnabled: Boolean(petBubbleAlertCheckEl.checked) });
+    petBubbleAlertCheckEl.addEventListener("change", onPetChange);
+    cleanups.push(() => petBubbleAlertCheckEl.removeEventListener("change", onPetChange));
+  }
+  if (webhookEnabledCheckEl) {
+    const onWhToggle = () => {
+      const checked = Boolean(webhookEnabledCheckEl.checked);
+      state.notify.webhookEnabled = checked;
+      renderNotifyAndAudit();
+      if (!checked) {
+        void saveNotifyPatch({ webhookEnabled: false }, "已关闭手机端推送");
+      }
+    };
+    webhookEnabledCheckEl.addEventListener("change", onWhToggle);
+    cleanups.push(() => webhookEnabledCheckEl.removeEventListener("change", onWhToggle));
+  }
+  if (webhookUrlInputEl) {
+    const onUrlInput = () => {
+      notifyUrlDirty = true;
+    };
+    webhookUrlInputEl.addEventListener("input", onUrlInput);
+    cleanups.push(() => webhookUrlInputEl.removeEventListener("input", onUrlInput));
+  }
+  if (notifySaveBtnEl) {
+    const onSaveNotify = () =>
+      void saveNotifyPatch(collectNotifyFormPayload(), "手机端推送配置已保存");
+    notifySaveBtnEl.addEventListener("click", onSaveNotify);
+    cleanups.push(() => notifySaveBtnEl.removeEventListener("click", onSaveNotify));
+  }
+  if (notifyTestBtnEl) {
+    const onTestNotify = async () => {
+      if (busyNotifyTest || destroyed) return;
+      busyNotifyTest = true;
+      renderNotifyAndAudit();
+      try {
+        const payload = collectNotifyFormPayload();
+        const res = await requestJson("/api/notify/test", {
+          method: "POST",
+          body: JSON.stringify({ notify: payload }),
+        });
+        if (destroyed) return;
+        if (res?.ok) {
+          onToast?.("测试消息已发送，请检查手机端是否收到", "success");
+        } else {
+          onToast?.(res?.error || "测试发送失败", "error");
+        }
+      } catch (err) {
+        if (!destroyed) onToast?.(err?.message || "测试发送失败", "error");
+      } finally {
+        busyNotifyTest = false;
+        renderNotifyAndAudit();
+      }
+    };
+    notifyTestBtnEl.addEventListener("click", onTestNotify);
+    cleanups.push(() => notifyTestBtnEl.removeEventListener("click", onTestNotify));
+  }
+
+  function renderPluginAuditModal(report) {
+    if (!pluginAuditSummaryEl || !pluginAuditListEl) return;
+    pluginAuditSummaryEl.textContent = "";
+    pluginAuditListEl.textContent = "";
+    if (!report || !report.summary) {
+      const empty = document.createElement("div");
+      empty.className = "plugin-audit-empty";
+      empty.textContent = "暂无扫描结果";
+      pluginAuditListEl.appendChild(empty);
+      return;
+    }
+
+    const s = report.summary;
+    if (pluginAuditScannedAtEl && report.scannedAtMs) {
+      pluginAuditScannedAtEl.textContent = `扫描于 ${new Date(report.scannedAtMs).toLocaleTimeString("zh-CN", { hour12: false })}`;
+    }
+
+    const stats = [
+      { label: "已装插件", value: `${s.pluginCount} 个`, cls: "" },
+      {
+        label: "风险提示",
+        value: s.highRiskCount > 0 ? `${s.highRiskCount} 高 / ${s.mediumRiskCount} 中` : s.mediumRiskCount > 0 ? `${s.mediumRiskCount} 项中风险` : "全部安全",
+        cls: s.highRiskCount > 0 ? "is-danger" : s.mediumRiskCount > 0 ? "is-warn" : "is-safe",
+      },
+      {
+        label: "首轮固定开销",
+        value: `~${Number(s.totalFirstTurnTokens || 0).toLocaleString("en-US")} tok`,
+        cls: s.totalFirstTurnTokens >= 4000 ? "is-warn" : "",
+      },
+    ];
+    stats.forEach((st) => {
+      const box = document.createElement("div");
+      box.className = `plugin-audit-stat ${st.cls}`;
+      const k = document.createElement("span");
+      k.className = "plugin-audit-stat-k";
+      k.textContent = st.label;
+      const v = document.createElement("strong");
+      v.className = "plugin-audit-stat-v is-mono";
+      v.textContent = st.value;
+      box.appendChild(k);
+      box.appendChild(v);
+      pluginAuditSummaryEl.appendChild(box);
+    });
+
+    const plugins = Array.isArray(report.plugins) ? report.plugins : [];
+    if (plugins.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "plugin-audit-empty";
+      empty.textContent = "本机插件目录下暂未发现已安装插件";
+      pluginAuditListEl.appendChild(empty);
+      return;
+    }
+
+    const maxTok = Math.max(1, ...plugins.map((p) => Number(p.totalFirstTurnTokens || 0)));
+    const riskText = { high: "高风险", medium: "需关注", low: "低风险" };
+
+    plugins.forEach((p) => {
+      const card = document.createElement("div");
+      card.className = `plugin-audit-item is-${p.riskLevel || "low"}`;
+
+      const head = document.createElement("div");
+      head.className = "plugin-audit-item-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "plugin-audit-item-title";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = p.displayName || p.id;
+      titleWrap.appendChild(nameEl);
+      if (p.version) {
+        const ver = document.createElement("span");
+        ver.className = "plugin-audit-ver is-mono";
+        ver.textContent = `v${p.version}`;
+        titleWrap.appendChild(ver);
+      }
+      if (p.isSelf) {
+        const selfTag = document.createElement("span");
+        selfTag.className = "plugin-audit-self-tag";
+        selfTag.textContent = "本插件";
+        titleWrap.appendChild(selfTag);
+      }
+
+      const riskBadge = document.createElement("span");
+      riskBadge.className = `plugin-audit-risk is-${p.riskLevel || "low"}`;
+      riskBadge.textContent = riskText[p.riskLevel] || "低风险";
+
+      head.appendChild(titleWrap);
+      head.appendChild(riskBadge);
+      card.appendChild(head);
+
+      const meta = document.createElement("div");
+      meta.className = "plugin-audit-meta is-mono";
+      meta.textContent = `首轮 ~${Number(p.totalFirstTurnTokens || 0).toLocaleString("en-US")} tok（规则 ${p.rulesTokens} · 技能 ${p.skillsPromptTokens} · MCP ${p.mcpSchemaTokens}） · Hook ${p.enabledHookCount} · 工具 ${p.eagerToolCount}常驻/${p.lazyToolCount}懒加载`;
+      card.appendChild(meta);
+
+      const bar = document.createElement("div");
+      bar.className = "plugin-audit-bar";
+      const fill = document.createElement("div");
+      fill.className = `plugin-audit-bar-fill is-${p.riskLevel || "low"}`;
+      fill.style.width = `${Math.max(3, Math.round((Number(p.totalFirstTurnTokens || 0) / maxTok) * 100))}%`;
+      bar.appendChild(fill);
+      card.appendChild(bar);
+
+      if (Array.isArray(p.findings) && p.findings.length > 0) {
+        const ul = document.createElement("ul");
+        ul.className = "plugin-audit-findings";
+        p.findings.forEach((f) => {
+          const li = document.createElement("li");
+          li.className = `is-${f.severity || "info"}`;
+          li.textContent = f.detail ? `${f.label}（${f.detail}）` : f.label;
+          ul.appendChild(li);
+        });
+        card.appendChild(ul);
+      }
+
+      pluginAuditListEl.appendChild(card);
+    });
+  }
+
+  async function runPluginAudit({ openModal = true } = {}) {
+    if (busyPluginAudit || destroyed) return;
+    busyPluginAudit = true;
+    renderNotifyAndAudit();
+    if (openModal && pluginAuditModalEl) {
+      pluginAuditModalEl.hidden = false;
+      if (pluginAuditListEl) {
+        pluginAuditListEl.textContent = "";
+        const loading = document.createElement("div");
+        loading.className = "plugin-audit-empty";
+        loading.textContent = "正在只读扫描本机已装插件的权限与首轮开销…";
+        pluginAuditListEl.appendChild(loading);
+      }
+    }
+    try {
+      const report = await requestJson("/api/plugins/audit", { method: "GET" });
+      if (destroyed) return;
+      state.pluginAudit = report;
+      renderPluginAuditModal(report);
+    } catch (err) {
+      if (!destroyed) {
+        onToast?.(err?.message || "插件体检失败", "error");
+      }
+    } finally {
+      busyPluginAudit = false;
+      renderNotifyAndAudit();
+    }
+  }
+
+  function closePluginAuditModal() {
+    if (pluginAuditModalEl) pluginAuditModalEl.hidden = true;
+  }
+
+  if (pluginAuditBtnEl) {
+    const onAuditBtn = () => void runPluginAudit({ openModal: true });
+    pluginAuditBtnEl.addEventListener("click", onAuditBtn);
+    cleanups.push(() => pluginAuditBtnEl.removeEventListener("click", onAuditBtn));
+  }
+  if (pluginAuditRescanBtnEl) {
+    const onRescan = () => void runPluginAudit({ openModal: true });
+    pluginAuditRescanBtnEl.addEventListener("click", onRescan);
+    cleanups.push(() => pluginAuditRescanBtnEl.removeEventListener("click", onRescan));
+  }
+  if (pluginAuditCloseEls.length > 0) {
+    pluginAuditCloseEls.forEach((el) => {
+      el.addEventListener("click", closePluginAuditModal);
+      cleanups.push(() => el.removeEventListener("click", closePluginAuditModal));
+    });
+  }
+  if (pluginAuditModalEl && typeof document !== "undefined") {
+    const onAuditEsc = (e) => {
+      if (e.key === "Escape" && !pluginAuditModalEl.hidden) {
+        e.preventDefault();
+        closePluginAuditModal();
+      }
+    };
+    document.addEventListener("keydown", onAuditEsc);
+    cleanups.push(() => document.removeEventListener("keydown", onAuditEsc));
+  }
+
   render();
 
   return {
     updateFromPreferences(prefs) {
       if (!prefs || typeof prefs !== "object") return;
+      if (prefs.notify && typeof prefs.notify === "object") {
+        state.notify = {
+          ...state.notify,
+          ...prefs.notify,
+          events: {
+            ...(state.notify.events || {}),
+            ...(prefs.notify.events || {}),
+          },
+        };
+      }
       if (prefs.proxy && typeof prefs.proxy === "object") {
         state.proxy = { ...state.proxy, ...prefs.proxy };
       }

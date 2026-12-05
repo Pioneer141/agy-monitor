@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { listShellSnapshots, matchShellSnapshotForCommand } from './shell_snapshots.mjs';
 
 export const MAX_TRANSCRIPT_TAIL_BYTES = 1_500_000;
 export const COMPACT_TRANSCRIPT_TAIL_BYTES = 128 * 1024;
@@ -296,6 +297,8 @@ export function classifyToolCall(tc) {
       categoryLabel: '运行了命令',
       kind: 'cmd',
       text: firstLine.slice(0, 120),
+      command: cmdText.slice(0, 600),
+      toolName: name,
     };
   }
 
@@ -495,6 +498,7 @@ export async function parseAgentJourney(
     externalSummary = null,
     maxTailBytes = MAX_TRANSCRIPT_TAIL_BYTES,
     fallbackTailBytes = 0,
+    shellSnapshots = null,
   } = {},
 ) {
   const transcriptPath = path.join(brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
@@ -590,12 +594,17 @@ export async function parseAgentJourney(
       icon,
       label,
       defaultOpen: false,
-      items: pendingActions.map(({ kind, text, filePath, add, del }) => ({
+      items: pendingActions.map(({ kind, text, filePath, add, del, stepIdx, command, snapshotId, snapshotSha, snapshotRolledBack }) => ({
         kind,
         text,
         ...(filePath ? { filePath } : {}),
         ...(add ? { add } : {}),
         ...(del ? { del } : {}),
+        ...(Number.isFinite(Number(stepIdx)) ? { stepIdx: Number(stepIdx) } : {}),
+        ...(command ? { command } : {}),
+        ...(snapshotId ? { snapshotId } : {}),
+        ...(snapshotSha ? { snapshotSha } : {}),
+        ...(snapshotRolledBack ? { snapshotRolledBack: true } : {}),
       })),
     });
     pendingActions = [];
@@ -699,6 +708,21 @@ export async function parseAgentJourney(
       }
       for (const tc of toolCalls) {
         const classified = classifyToolCall(tc);
+        const stepIdxNum = Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : i;
+        if (classified.kind === 'cmd' && Array.isArray(shellSnapshots) && shellSnapshots.length > 0) {
+          const matchedSnap = matchShellSnapshotForCommand(shellSnapshots, {
+            convId,
+            stepIdx: stepIdxNum,
+            command: classified.command || classified.text,
+            timestampMs: ts,
+          });
+          if (matchedSnap) {
+            classified.stepIdx = stepIdxNum;
+            classified.snapshotId = matchedSnap.id;
+            classified.snapshotSha = String(matchedSnap.snapshotSha || '').slice(0, 10);
+            if (matchedSnap.rolledBackAtMs) classified.snapshotRolledBack = true;
+          }
+        }
         if (inCurrentRun) {
           latestCategories.push(classified.category);
           if (classified.category === 'edit') hasEdit = true;
@@ -1288,6 +1312,7 @@ export async function buildMasterySnapshot(
         (agentSeenMs > 0 && agentSeenMs >= Number(s.modifiedMs || 0)));
 
     if (isSelected) {
+      const masterSnapshots = listShellSnapshots(paths, { convId: s.id, nowMs });
       const masterJourney = await parseAgentJourney(brainDir, s.id, {
         isMaster: true,
         isCompleted: !isActive,
@@ -1295,6 +1320,7 @@ export async function buildMasterySnapshot(
         fallbackBrief: s.title,
         nowMs,
         externalSummary: extMaster,
+        shellSnapshots: masterSnapshots,
       });
 
       const { subs: rawSubs, peerEdges, swarmTitle } = await discoverSubagentsAndSwarm(
@@ -1316,6 +1342,7 @@ export async function buildMasterySnapshot(
         const subSleep = rawSub.stateKind === 'sleep';
         const extSub = summariesCache?.[`${s.id}:${rawSub.convId}`] || summariesCache?.[rawSub.convId] || null;
 
+        const subSnapshots = listShellSnapshots(paths, { convId: rawSub.convId, nowMs });
         const subJourney = await parseAgentJourney(brainDir, rawSub.convId, {
           isMaster: false,
           isCompleted: subCompleted,
@@ -1323,6 +1350,7 @@ export async function buildMasterySnapshot(
           fallbackBrief: rawSub.name,
           nowMs,
           externalSummary: extSub,
+          shellSnapshots: subSnapshots,
         });
 
         // Only apply heuristic recency demotion when authoritative DB status is absent

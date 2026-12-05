@@ -114,6 +114,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     'quotaAutoResume',
     'sandboxMemory',
     'nestedRules',
+    'shellSnapshot',
     'chatUxBoost',
   ]);
 
@@ -130,6 +131,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     quotaAutoResume: false,
     sandboxMemory: false,
     nestedRules: false,
+    shellSnapshot: false,
     chatUxBoost: false,
   });
 
@@ -148,6 +150,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
       sessionHandoff: false,
       sandboxMemory: false,
       nestedRules: false,
+      shellSnapshot: false,
       chatUxBoost: false,
     },
   );
@@ -193,6 +196,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     sessionHandoff: false,
     sandboxMemory: false,
     nestedRules: false,
+    shellSnapshot: false,
     chatUxBoost: false,
   });
   let rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
@@ -208,7 +212,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.doesNotMatch(rulesText, /工程纪律/);
   assert.doesNotMatch(rulesText, /原生少回合提速/);
 
-  // Bulk enable all -> under default medium anti-ban, enables all 11 zero-invasive boosts & managed hooks while keeping chatUxBoost locked
+  // Bulk enable all -> under default medium anti-ban, enables all 12 zero-invasive boosts & managed hooks while keeping chatUxBoost locked
   const allOn = await routes.get('POST /api/preferences/boost')({ all: true });
   assert.equal(allOn.ok, true);
   assert.equal(allOn.hooksSynced, true);
@@ -224,6 +228,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     sessionHandoff: true,
     sandboxMemory: true,
     nestedRules: true,
+    shellSnapshot: true,
     chatUxBoost: false,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
@@ -244,6 +249,8 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.equal(hooksJson['agy-ttft-upload-compress'].enabled, true);
   assert.equal(hooksJson['agy-sandbox-memory'].enabled, true);
   assert.equal(hooksJson['agy-nested-rules'].enabled, true);
+  assert.equal(hooksJson['agy-shell-snapshot'].enabled, true);
+  assert.equal(hooksJson['agy-output-slim'].enabled, true);
   assert.ok(hooksJson['agy-mastery-self-summary']);
 
   // Bulk disable all -> cleanly strips managed block and disables all managed hooks while preserving existing rule
@@ -261,6 +268,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     sessionHandoff: false,
     sandboxMemory: false,
     nestedRules: false,
+    shellSnapshot: false,
     chatUxBoost: false,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
@@ -548,7 +556,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
 test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, bulk toggles, hover preview -> click fullscreen modal', async () => {
   // 1. Copy constraints, descending order, tier split & HTML/bundle integrity
   assert.equal(BOOST_ITEMS.length, BOOST_KEYS.length);
-  assert.equal(BOOST_ITEMS.length, 12);
+  assert.equal(BOOST_ITEMS.length, 13);
   assert.deepEqual(BOOST_ITEMS.map((item) => item.key), BOOST_KEYS);
   assert.deepEqual(
     BOOST_ITEMS.filter((item) => item.tier === 'recommended').map((item) => item.key),
@@ -770,6 +778,37 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
           }),
         };
       }
+      if (url === '/api/boost/output-slim-status') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            enabled: currentBoost.contextOpt,
+            hookEnabledInFile: currentBoost.contextOpt,
+            totalIntercepted: 3,
+            totalSlimmed: 1,
+            totalSavedBytes: 24576,
+            estSavedTokens: 7022,
+            recent: [],
+          }),
+        };
+      }
+      if (url === '/api/boost/shell-snapshot-status') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            enabled: currentBoost.shellSnapshot,
+            hookEnabledInFile: currentBoost.shellSnapshot,
+            count: 0,
+            maxEntries: 60,
+            ttlDays: 14,
+            recent: [],
+          }),
+        };
+      }
       const body = JSON.parse(opts.body);
       sent.push(body);
       if (typeof body.all === 'boolean') {
@@ -784,8 +823,8 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     hub.setAntiBanMode(false);
     const infoByKey = (key) => infoBtns.find((b) => b.getAttribute('data-boost-info') === key);
 
-    // Initial state: 6 recommended ON, 6 optional OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '6/12');
+    // Initial state: 6 recommended ON, 7 optional OFF
+    assert.equal(elements.get('boostCountBadge').textContent, '6/13');
     assert.equal(elements.get('boostDisableAllBtn').disabled, false);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
     for (const toggle of toggles) {
@@ -901,13 +940,13 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     elements.get('boostEnableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: true });
-    assert.equal(elements.get('boostCountBadge').textContent, '12/12');
+    assert.equal(elements.get('boostCountBadge').textContent, '13/13');
     assert.equal(toggles.every((t) => t.checked === true), true);
 
     elements.get('boostDisableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: false });
-    assert.equal(elements.get('boostCountBadge').textContent, '0/12');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/13');
     assert.equal(toggles.every((t) => t.checked === false), true);
 
     hub.destroy();

@@ -117,8 +117,14 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
   const windowBadgeBtn = document.getElementById("windowBadgeBtn");
   const windowBadgeLabel = document.getElementById("windowBadgeLabel");
   const windowDropdown = document.getElementById("windowDropdown");
+  const hotspotsToggleBtn = document.getElementById("ctxHotspotsToggleBtn");
+  const hotspotsDrawer = document.getElementById("ctxHotspotsDrawer");
+  const hotspotsList = document.getElementById("ctxHotspotsList");
+  const hotspotsCloseBtn = document.getElementById("ctxHotspotsCloseBtn");
+  const hotspotsCompactBtn = document.getElementById("ctxHotspotsCompactBtn");
 
   let translator = t;
+  let hotspotsOpen = false;
   let activeCap = 512000;
   let configuredRulesTokens = null;
   let latestPie = {
@@ -634,6 +640,101 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     cleanups.push(() => document.removeEventListener("keydown", onDocKeyDown));
   }
 
+  function renderHotspots() {
+    if (!hotspotsList) return;
+    hotspotsList.textContent = "";
+    const items = Array.isArray(latestPie?.topConsumers) ? latestPie.topConsumers : [];
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "ctx-hotspots-empty";
+      empty.textContent = tr("pie.hotspotsEmpty", "当前会话暂无大体积上下文占用项");
+      hotspotsList.appendChild(empty);
+      return;
+    }
+    const kindIcons = { tool: "⚙", user: "✎", thinking: "💭", assistant: "✦", system: "◈" };
+    items.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "ctx-hotspot-row";
+
+      const topLine = document.createElement("div");
+      topLine.className = "ctx-hotspot-top";
+      const rank = document.createElement("span");
+      rank.className = "ctx-hotspot-rank is-mono";
+      rank.textContent = `#${item.rank || idx + 1}`;
+
+      const lbl = document.createElement("span");
+      lbl.className = "ctx-hotspot-label";
+      lbl.textContent = `${kindIcons[item.kind] || "•"} ${item.label || ""}`;
+
+      const stat = document.createElement("span");
+      stat.className = "ctx-hotspot-stat is-mono";
+      const tok = Number(item.estTokens || 0);
+      const tokStr = tok >= 1000 ? `${(tok / 1000).toFixed(1)}K` : String(tok);
+      stat.textContent = `~${tokStr} (${item.sharePct ?? 0}%)`;
+
+      topLine.appendChild(rank);
+      topLine.appendChild(lbl);
+      topLine.appendChild(stat);
+      row.appendChild(topLine);
+
+      if (item.preview) {
+        const preview = document.createElement("div");
+        preview.className = "ctx-hotspot-preview";
+        preview.textContent = item.preview;
+        preview.title = item.preview;
+        row.appendChild(preview);
+      }
+
+      const bar = document.createElement("div");
+      bar.className = "ctx-hotspot-bar";
+      const fill = document.createElement("div");
+      fill.className = `ctx-hotspot-fill is-${item.kind || "tool"}`;
+      fill.style.width = `${Math.max(4, Math.min(100, Number(item.sharePct || 0)))}%`;
+      bar.appendChild(fill);
+      row.appendChild(bar);
+
+      hotspotsList.appendChild(row);
+    });
+  }
+
+  function setHotspotsOpen(nextOpen) {
+    hotspotsOpen = Boolean(nextOpen);
+    if (hotspotsDrawer) hotspotsDrawer.hidden = !hotspotsOpen;
+    if (hotspotsToggleBtn) {
+      hotspotsToggleBtn.setAttribute("aria-expanded", String(hotspotsOpen));
+      hotspotsToggleBtn.classList.toggle("is-open", hotspotsOpen);
+    }
+    if (hotspotsOpen) renderHotspots();
+  }
+
+  if (hotspotsToggleBtn) {
+    const onToggleHotspots = (e) => {
+      e.stopPropagation();
+      setHotspotsOpen(!hotspotsOpen);
+    };
+    hotspotsToggleBtn.addEventListener("click", onToggleHotspots);
+    cleanups.push(() => hotspotsToggleBtn.removeEventListener("click", onToggleHotspots));
+  }
+  if (hotspotsCloseBtn) {
+    const onCloseHotspots = () => setHotspotsOpen(false);
+    hotspotsCloseBtn.addEventListener("click", onCloseHotspots);
+    cleanups.push(() => hotspotsCloseBtn.removeEventListener("click", onCloseHotspots));
+  }
+  if (hotspotsCompactBtn) {
+    const onCopyCompact = async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText("/compact");
+          onToast?.(tr("pie.compactCopied", "已复制 /compact，粘贴到输入框即可压缩上下文"), "success");
+        }
+      } catch {
+        onToast?.("/compact", "success");
+      }
+    };
+    hotspotsCompactBtn.addEventListener("click", onCopyCompact);
+    cleanups.push(() => hotspotsCompactBtn.removeEventListener("click", onCopyCompact));
+  }
+
   initDom();
   initWindowDropdown();
 
@@ -655,6 +756,9 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
         syncWindowBadge(nextCap);
       }
       animatePieRefresh();
+      if (hotspotsOpen) {
+        renderHotspots();
+      }
       if (hoveredSliceId) {
         showSliceHover(hoveredSliceId);
       }

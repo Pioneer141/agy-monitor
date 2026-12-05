@@ -210,6 +210,8 @@ export function resolvePaths(overrides = {}) {
     sessionHandoffEventsFile: path.join(pluginDataDir, 'session_handoff_events.json'),
     sandboxMemoryFile: path.join(pluginDataDir, 'sandbox_memory.json'),
     nestedRulesStateFile: path.join(pluginDataDir, 'nested_rules_state.json'),
+    shellSnapshotsFile: path.join(pluginDataDir, 'shell_snapshots.json'),
+    outputSlimStatsFile: path.join(pluginDataDir, 'output_slim_stats.json'),
     sessionsMetaFile: path.join(pluginDataDir, 'sessions_meta.json'),
     themesFile: path.join(pluginDataDir, 'themes.json'),
     customPresetsFile: path.join(pluginDataDir, 'presets_custom.json'),

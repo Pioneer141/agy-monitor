@@ -31,8 +31,22 @@ import {
   normalizeBoostConfig,
   readDangerGuardStatus,
   readNestedRulesStatus,
+  readOutputSlimStatus,
   readSandboxMemoryStatus,
 } from './backend/boost_tools.mjs';
+import {
+  createAlertNotifier,
+  normalizeNotifyConfig,
+  validateWebhookUrl,
+} from './backend/alert_notifier.mjs';
+import {
+  clearShellSnapshots,
+  diffShellSnapshot,
+  listShellSnapshots,
+  readShellSnapshotStatus,
+  rollbackShellSnapshot,
+} from './backend/shell_snapshots.mjs';
+import { auditInstalledPlugins } from './backend/plugin_auditor.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
 import { readSessionHandoffStatus, searchLocalSessions } from './backend/session_handoff.mjs';
 import {
@@ -110,15 +124,19 @@ import {
   sanitizePublicMasteryConfig,
 } from './backend/storage.mjs';
 import {
+  buildUsageExportCsv,
   clearTelemetryTransientCaches,
   detectActiveHeavySession,
   queryBatchConvHudMetrics,
+  queryContextHotspots,
+  queryQuotaPoolBurnStats,
   queryRequestLogs,
   queryTelemetrySnapshot,
   queryUsageHeatmap,
 } from './backend/telemetry.mjs';
 import { createMemoryManager } from './backend/memory_manager.mjs';
 import {
+  buildDetailedQuotaPools,
   createQuotaClient,
   inspectOfficialStatusLine,
   installOfficialStatusLineHook,
@@ -706,6 +724,7 @@ export function createHudTelemetryPublisher(
   let lastProgressCandidateIds = new Set();
   let lastWrittenTelemetry = null;
   let lastWrittenOpts = null;
+  let lastAlertBubble = null;
 
   const setActiveHostConv = (convId) => {
     const id = typeof convId === 'string' ? convId.trim() : '';
@@ -906,6 +925,10 @@ export function createHudTelemetryPublisher(
         quotaClaude5h,
         quotaClaudeWeekly,
         quota: quotaDetail,
+        alertBubble:
+          lastAlertBubble && Date.now() - Number(lastAlertBubble.ts || 0) <= 60_000
+            ? lastAlertBubble
+            : null,
         sessionProgress: lastSessionProgress,
         projectLastActive: lastProjectLastActive,
         cdpHudActive: false,
@@ -933,7 +956,8 @@ export function createHudTelemetryPublisher(
         .join(',');
       const quotaSig = `${quotaQueryEnabled ? 1 : 0}:${quotaGemini5h ?? ''}:${q?.gemini5hResetMs ?? ''}:${quotaGeminiWeekly ?? ''}:${q?.geminiWeeklyResetMs ?? ''}:${quotaClaude5h ?? ''}:${q?.claude5hResetMs ?? ''}:${quotaClaudeWeekly ?? ''}:${q?.claudeWeeklyResetMs ?? ''}`;
       const idleGuardSig = idleCacheGuard?.atRisk ? `1:${idleCacheGuard.idleMin || 0}` : '0';
-      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${chatUxBoost ? 1 : 0}|${idleGuardSig}|${spSig}|${projSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
+      const alertBubbleSig = payload.alertBubble ? `${payload.alertBubble.ts}:${payload.alertBubble.id || ''}` : '';
+      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${chatUxBoost ? 1 : 0}|${idleGuardSig}|${alertBubbleSig}|${spSig}|${projSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
       if (sig === lastSig) return;
 
       try {
@@ -1096,6 +1120,14 @@ export function createHudTelemetryPublisher(
     }
   };
 
+  const setAlertBubble = (bubble) => {
+    lastAlertBubble = bubble && typeof bubble === 'object' ? { ...bubble } : null;
+    if (lastWrittenTelemetry) {
+      return writePayload(lastWrittenTelemetry, lastWrittenOpts || {});
+    }
+    return refreshFromDb();
+  };
+
   return {
     writePayload,
     refreshFromDb,
@@ -1105,6 +1137,7 @@ export function createHudTelemetryPublisher(
     setQuotaSummary,
     clearQuotaSummary,
     getQuotaSnapshot,
+    setAlertBubble,
     resolveSessionProgress,
     getSessionProgressSnapshot,
     pruneProgressCache,
@@ -1208,6 +1241,7 @@ export function createMonitorHandlers({
   onUninstallExit = null,
   uninstallerFn = repairAndUninstallPlugin,
   createEmptyConversationFn = null,
+  alertNotifier = null,
 } = {}) {
   const resolvedPaths = paths || resolvePaths();
   const store = storage || createStorage(resolvedPaths);
@@ -1490,6 +1524,28 @@ export function createMonitorHandlers({
     return errorResponse(ResponseCtor, 400, '不支持的资源类型');
   });
 
+  const sanitizePublicNotifyConfig = (rawNotify) => {
+    const cfg = normalizeNotifyConfig(rawNotify);
+    return {
+      burnAlertEnabled: cfg.burnAlertEnabled,
+      desktopNotifyEnabled: cfg.desktopNotifyEnabled,
+      petBubbleAlertEnabled: cfg.petBubbleAlertEnabled,
+      webhookEnabled: cfg.webhookEnabled,
+      webhookChannel: cfg.webhookChannel,
+      webhookUrl: cfg.webhookUrl,
+      hasWebhookSecret: Boolean(cfg.webhookSecret),
+      burnThresholdK: cfg.burnThresholdK,
+      events: { ...cfg.events },
+    };
+  };
+
+  const resolvedAlertNotifier =
+    alertNotifier ||
+    createAlertNotifier({
+      cacheDbPath: resolvedPaths.cacheDbPath,
+      getPrefs: () => store.getPrefs(),
+    });
+
   register('GET', '/api/snapshot', async (data = {}) => {
     if (data.force === '1' || data.force === 'true') {
       triggerRescan?.();
@@ -1542,6 +1598,7 @@ export function createMonitorHandlers({
       isExplicitConvId: isExplicitConvId || Boolean(viewedConvId),
       followLatest: !isExplicitConvId && !viewedConvId,
       topLevelConvIds: hasTopLevelCatalog ? topLevelConvIds : undefined,
+      appDataDir: resolvedPaths.appDataDir,
       scope,
       range,
       windowCap,
@@ -1570,7 +1627,14 @@ export function createMonitorHandlers({
         : telemetry.tokenUsage?.models || [];
     const availableModels = await listKnownModels(resolvedPaths, observedModels);
 
-    const etag = buildCombinedEtag(telemetry.etag, sessionsHub, telemetry.activeConvId, sessionProgress);
+    const activeAlerts = resolvedAlertNotifier.getActiveAlerts();
+    const alertSig = activeAlerts.map((a) => a.id).join(',');
+    const etag = buildCombinedEtag(
+      `${telemetry.etag}|${alertSig}`,
+      sessionsHub,
+      telemetry.activeConvId,
+      sessionProgress,
+    );
 
     if (data.etag && String(data.etag) === etag) {
       return { unchanged: true, etag };
@@ -1590,6 +1654,7 @@ export function createMonitorHandlers({
       sessionsHub,
       sessionProgress,
       runtimeTelemetry: telemetry.runtimeTelemetry,
+      activeAlerts,
       quotaQueryEnabled,
       liteMode,
       quota: quotaQueryEnabled ? (hud.getQuotaSnapshot?.() || null) : null,
@@ -1601,7 +1666,7 @@ export function createMonitorHandlers({
     const scope = VALID_SCOPES.has(data.scope) ? data.scope : 'current';
     const range = VALID_RANGES.has(data.range) ? data.range : 'today';
     const model = typeof data.model === 'string' ? data.model.trim().slice(0, 128) : '';
-    const status = ['all', 'ok', 'error'].includes(data.status) ? data.status : 'all';
+    const status = ['all', 'ok', 'error', 'cache_drop'].includes(data.status) ? data.status : 'all';
     const limit = Number(data.limit) || 80;
     const offset = Number(data.offset) || 0;
 
@@ -1665,6 +1730,44 @@ export function createMonitorHandlers({
     const weeks = Math.max(4, Math.min(53, Math.trunc(Number(data.weeks) || 53)));
     const model = typeof data.model === 'string' ? data.model.trim().slice(0, 128) : '';
     return queryUsageHeatmap(resolvedPaths.cacheDbPath, { weeks, model });
+  });
+
+  register('GET', '/api/telemetry/hotspots', async (data = {}) => {
+    const convId = typeof data.convId === 'string' ? data.convId.trim() : '';
+    const limit = Math.max(1, Math.min(10, Math.trunc(Number(data.limit) || 5)));
+    return queryContextHotspots(resolvedPaths.cacheDbPath, {
+      convId,
+      appDataDir: resolvedPaths.appDataDir,
+      limit,
+    });
+  });
+
+  register('GET', '/api/usage/export', async (data = {}) => {
+    const mode = data.mode === 'summary' ? 'summary' : 'requests';
+    const scope = VALID_SCOPES.has(data.scope) ? data.scope : 'current';
+    const range = VALID_RANGES.has(data.range) ? data.range : 'today';
+    const model = typeof data.model === 'string' ? data.model.trim().slice(0, 128) : '';
+    const status = ['all', 'ok', 'error', 'cache_drop'].includes(data.status) ? data.status : 'all';
+    const convId = typeof data.convId === 'string' ? data.convId.trim() : '';
+    const sessionsHub = await querySessionsHub(resolvedPaths.summariesDbPath, store, {});
+    const convTitleMap = new Map();
+    for (const arr of [sessionsHub?.allSelectable, sessionsHub?.recent, sessionsHub?.favorites, sessionsHub?.unread, sessionsHub?.active]) {
+      if (!Array.isArray(arr)) continue;
+      for (const s of arr) {
+        if (!s?.id) continue;
+        convTitleMap.set(s.id, { title: s.title || '', workspace: s.workspace || '' });
+      }
+    }
+    const result = buildUsageExportCsv(resolvedPaths.cacheDbPath, {
+      mode,
+      scope,
+      range,
+      convId,
+      model,
+      status,
+      convTitleMap,
+    });
+    return { ok: true, ...result };
   });
 
   register('GET', '/api/sessions/search', async (data = {}) => {
@@ -1740,6 +1843,13 @@ export function createMonitorHandlers({
       if (!getAntiBanPolicy(prefs).blockAccounts) {
         void accounts.syncActiveAccountQuotaFromLive(summary).catch(() => {});
       }
+      const burnStats = queryQuotaPoolBurnStats(resolvedPaths.cacheDbPath);
+      const enriched = buildDetailedQuotaPools(summary, burnStats);
+      return {
+        ...summary,
+        groups: enriched.groups,
+        detailedPools: enriched.detailedPools,
+      };
     }
     return summary;
   });
@@ -2280,6 +2390,130 @@ export function createMonitorHandlers({
     });
   });
 
+  register('GET', '/api/boost/shell-snapshot-status', async () => {
+    const prefs = await store.getPrefs();
+    let hookEnabledInFile = false;
+    try {
+      if (resolvedPaths.hooksFile && fsSync.existsSync(resolvedPaths.hooksFile)) {
+        const parsed = JSON.parse(fsSync.readFileSync(resolvedPaths.hooksFile, 'utf8'));
+        hookEnabledInFile = Boolean(parsed?.['agy-shell-snapshot'] && parsed['agy-shell-snapshot'].enabled !== false);
+      }
+    } catch {
+      hookEnabledInFile = false;
+    }
+    return readShellSnapshotStatus(resolvedPaths, {
+      enabled: Boolean(prefs?.boost?.shellSnapshot),
+      hookEnabledInFile,
+    });
+  });
+
+  register('POST', '/api/boost/shell-snapshot-clear', async () => {
+    return clearShellSnapshots(resolvedPaths);
+  });
+
+  register('GET', '/api/boost/output-slim-status', async () => {
+    const prefs = await store.getPrefs();
+    return readOutputSlimStatus({
+      statsFile: resolvedPaths.outputSlimStatsFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.contextOpt),
+    });
+  });
+
+  register('GET', '/api/shell-snapshots', async (data = {}) => {
+    const convId = typeof data.convId === 'string' ? data.convId.trim() : '';
+    const limit = Math.max(1, Math.min(80, Math.trunc(Number(data.limit) || 40)));
+    return {
+      ok: true,
+      items: listShellSnapshots(resolvedPaths, { convId, limit }),
+    };
+  });
+
+  register('GET', '/api/shell-snapshots/diff', async (data = {}) => {
+    const id = typeof data.id === 'string' ? data.id.trim() : '';
+    if (!id) return errorResponse(ResponseCtor, 400, '缺少快照 ID');
+    return diffShellSnapshot(resolvedPaths, id);
+  });
+
+  register('POST', '/api/shell-snapshots/rollback', async (data = {}) => {
+    const id = typeof data.id === 'string' ? data.id.trim() : '';
+    if (!id) return errorResponse(ResponseCtor, 400, '缺少快照 ID');
+    return rollbackShellSnapshot(resolvedPaths, id);
+  });
+
+  register('GET', '/api/alerts/active', async () => {
+    return {
+      ok: true,
+      alerts: resolvedAlertNotifier.getActiveAlerts(),
+      lastWebhookStatus: resolvedAlertNotifier.getLastWebhookStatus(),
+    };
+  });
+
+  register('POST', '/api/alerts/dismiss', async (data = {}) => {
+    const id = typeof data.id === 'string' ? data.id.trim() : '';
+    return resolvedAlertNotifier.dismissAlert(id);
+  });
+
+  register('GET', '/api/preferences/notify', async () => {
+    const prefs = await store.getPrefs();
+    return {
+      ok: true,
+      notify: sanitizePublicNotifyConfig(prefs.notify),
+      lastWebhookStatus: resolvedAlertNotifier.getLastWebhookStatus(),
+    };
+  });
+
+  register('POST', '/api/preferences/notify', async (data = {}) => {
+    const src = data.notify && typeof data.notify === 'object' ? data.notify : data;
+    if (src.webhookEnabled === true || (typeof src.webhookUrl === 'string' && src.webhookUrl.trim())) {
+      const candidateUrl =
+        typeof src.webhookUrl === 'string'
+          ? src.webhookUrl.trim()
+          : (await store.getPrefs())?.notify?.webhookUrl || '';
+      if (src.webhookEnabled === true || candidateUrl) {
+        const check = validateWebhookUrl(candidateUrl);
+        if (!check.ok) {
+          return errorResponse(ResponseCtor, 400, check.error);
+        }
+      }
+    }
+    const updated = await store.updatePrefs({ notify: src });
+    return {
+      ok: true,
+      notify: sanitizePublicNotifyConfig(updated.notify),
+    };
+  });
+
+  register('POST', '/api/notify/test', async (data = {}) => {
+    const src = data.notify && typeof data.notify === 'object' ? data.notify : data;
+    const override =
+      src && (src.webhookUrl || src.webhookChannel || src.webhookSecret)
+        ? {
+            ...(typeof src.webhookChannel === 'string' ? { webhookChannel: src.webhookChannel } : {}),
+            ...(typeof src.webhookUrl === 'string' ? { webhookUrl: src.webhookUrl } : {}),
+            ...(typeof src.webhookSecret === 'string' && src.webhookSecret.trim()
+              ? { webhookSecret: src.webhookSecret.trim() }
+              : {}),
+          }
+        : null;
+    try {
+      const res = await resolvedAlertNotifier.sendTestWebhook(override);
+      return res;
+    } catch (err) {
+      return errorResponse(ResponseCtor, 400, String(err?.message || err || '发送测试推送失败'));
+    }
+  });
+
+  register('GET', '/api/plugins/audit', async () => {
+    const pluginsDir = resolvedPaths.geminiConfigDir
+      ? path.join(resolvedPaths.geminiConfigDir, 'plugins')
+      : undefined;
+    return auditInstalledPlugins({
+      pluginsDir,
+      appDataDir: resolvedPaths.appDataDir,
+    });
+  });
+
   register('POST', '/api/preferences/proxy', async (data = {}) => {
     const current = await store.getPrefs();
     const curProxy = normalizeProxyConfig(current.proxy);
@@ -2734,6 +2968,8 @@ export function createMonitorHandlers({
       proxyStatus,
       geminiNet: sanitizePublicGeminiNetConfig(prefs.geminiNet),
       geminiWarmStatus: geminiWarmKeeper?.getStatus?.() || null,
+      notify: sanitizePublicNotifyConfig(prefs.notify),
+      notifyStatus: resolvedAlertNotifier.getLastWebhookStatus(),
       quotaCompliance,
       prompts: [...BUILTIN_PRESETS, ...customPresets],
       themeState: {
@@ -4568,6 +4804,14 @@ export async function startSidecarServer({
     isLeader: isOwnerActive,
   });
 
+  const sharedAlertNotifier = createAlertNotifier({
+    cacheDbPath: paths.cacheDbPath,
+    getPrefs: () => storage.getPrefs(),
+    onPetAlertBubble: (bubble) => {
+      void hudPublisher?.setAlertBubble?.(bubble);
+    },
+  });
+
   let latestWorkerEtag = '';
   const worker = skipWorker
     ? { getPid() { return 0; }, shrinkMemory() {}, rescan() {}, async stop() {} }
@@ -4580,6 +4824,24 @@ export async function startSidecarServer({
             sharedQuotaClient.notifyActivity?.();
           }
           void hudPublisher.refreshFromDb();
+          if (isOwnerActive()) {
+            void (async () => {
+              try {
+                const hub = await querySessionsHub(paths.summariesDbPath, storage, {});
+                const titleMap = new Map();
+                for (const arr of [hub?.allSelectable, hub?.active, hub?.unread, hub?.recent]) {
+                  if (!Array.isArray(arr)) continue;
+                  for (const s of arr) {
+                    if (s?.id) titleMap.set(s.id, { title: s.title || '', workspace: s.workspace || '' });
+                  }
+                }
+                await sharedAlertNotifier.evaluateBurnAnomalies({ convTitleMap: titleMap });
+                await sharedAlertNotifier.evaluateSessionLifecycle(hub);
+              } catch {
+                // Non-fatal alert evaluation error
+              }
+            })();
+          }
         },
       });
 
@@ -4678,6 +4940,7 @@ export async function startSidecarServer({
     geminiWarmKeeper: sharedGeminiWarmKeeper,
     accountManager: sharedAccountManager,
     memoryManager: sharedMemoryManager,
+    alertNotifier: sharedAlertNotifier,
     getWorkerPid: () => worker.getPid?.() || 0,
     shrinkWorkerMemory: () => worker.shrinkMemory?.(),
     onUninstallPrepare: () => prepareForUninstall(),

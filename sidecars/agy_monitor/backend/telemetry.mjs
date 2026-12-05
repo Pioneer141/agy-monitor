@@ -994,6 +994,16 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
       upstreamModelId
     );
 
+    const topConsumers =
+      targetConvId && totalUsed > 0 && db
+        ? queryContextHotspotsFromDb(db, {
+            convId: targetConvId,
+            totalUsed,
+            appDataDir: opts.appDataDir || inferAppDataDirFromCacheDb(cacheDbPath),
+            limit: 5,
+          })
+        : [];
+
     const etagSeed = `${scanEtag}|${targetConvId}|${isExplicitConvId ? 1 : 0}|${scope}|${range}|${windowCap}|${rulesAddonTokens}|${prefs.activePromptId || ''}|${upstreamModelId || ''}|${upstreamModelStatus}`;
     const etag = crypto.createHash('sha1').update(etagSeed).digest('hex').slice(0, 12);
 
@@ -1008,6 +1018,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
         segments,
         configuredRulesTokens: rulesAddonTokens,
         isRulesEstimated: true,
+        topConsumers,
       },
       tokenUsage: {
         scope,
@@ -1151,7 +1162,9 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
   const range = ['today', '7d', '30d'].includes(opts.range) ? opts.range : 'today';
   const convId = typeof opts.convId === 'string' ? opts.convId.trim() : '';
   const modelFilter = typeof opts.model === 'string' ? opts.model.trim() : '';
-  const statusFilter = ['all', 'ok', 'error'].includes(opts.status) ? opts.status : 'all';
+  const statusFilter = ['all', 'ok', 'error', 'cache_drop'].includes(opts.status)
+    ? opts.status
+    : 'all';
   const limit = Math.max(1, Math.min(200, Math.trunc(Number(opts.limit) || 80)));
   const offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
   const convTitleMap = opts.convTitleMap instanceof Map ? opts.convTitleMap : null;
@@ -1160,6 +1173,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
     totalCount: 0,
     okCount: 0,
     errorCount: 0,
+    cacheDropCount: 0,
     totalInput: 0,
     uncachedInput: 0,
     cacheRead: 0,
@@ -1306,7 +1320,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
 
     const isFilteringSafety = isSafetyAuditModelId(modelFilter);
     const includeStepRows = !isFilteringSafety;
-    let includeAuditRows = hasSafetyAudit && (!modelFilter || isFilteringSafety);
+    let includeAuditRows =
+      statusFilter !== 'cache_drop' && hasSafetyAudit && (!modelFilter || isFilteringSafety);
 
     // 2. Filtered predicates
     const whereParts = [...scopeWhere];
@@ -1316,6 +1331,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       whereParts.push(`step_type = 'PLANNER_RESPONSE' AND NOT ${isErrorExpr}`);
     } else if (statusFilter === 'error') {
       whereParts.push(isErrorExpr);
+    } else if (statusFilter === 'cache_drop') {
+      whereParts.push(`step_type = 'PLANNER_RESPONSE'`);
     }
 
     if (modelFilter && includeStepRows) {
@@ -1636,6 +1653,10 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       : `0 AS audit_severity, 0 AS audit_confidence, 0 AS audit_fallback, NULL AS audit_trigger_rule`;
 
     let items = [];
+    const fetchLimit =
+      statusFilter === 'cache_drop' ? Math.min(1200, Math.max(400, (offset + limit) * 6)) : limit;
+    const fetchOffset = statusFilter === 'cache_drop' ? 0 : offset;
+
     if (includeStepRows && !includeAuditRows) {
       const pageRows = db
         .prepare(
@@ -1648,7 +1669,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
            ORDER BY created_at_ms DESC, step_index DESC
            LIMIT ? OFFSET ?`
         )
-        .all(...params, limit, offset);
+        .all(...params, fetchLimit, fetchOffset);
       items = pageRows.map(mapStepRow);
     } else if (!includeStepRows && includeAuditRows) {
       const auditPageRows = db
@@ -1697,15 +1718,56 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       items = unionRows.map((r) => (r.row_kind === 'audit' ? mapAuditRow(r) : mapStepRow(r)));
     }
 
-    // Annotate sharp cache drops relative to the immediately preceding same-conversation turn on this page
+    // Annotate sharp cache drops (3-way + host_restart attribution), resolving cross-page predecessors from SQLite when needed.
+    const prevStmt = db.prepare(
+      `SELECT conv_id, step_index, created_at_ms, model, ${upstreamSelect},
+              input_tokens, cache_read_tokens
+       FROM step_ledger
+       WHERE conv_id = ?
+         AND step_type = 'PLANNER_RESPONSE'
+         AND (input_tokens + cache_read_tokens) >= 20000
+         AND (created_at_ms < ? OR (created_at_ms = ? AND step_index < ?))
+       ORDER BY created_at_ms DESC, step_index DESC
+       LIMIT 1`
+    );
+
+    let cacheDropCount = 0;
     for (let i = 0; i < items.length; i += 1) {
       const cur = items[i];
-      if (cur.cacheHitPct === null || cur.totalInput < 20_000 || cur.uncachedInput < 15_000) continue;
+      if (cur.isSafetyAudit || cur.cacheHitPct === null || cur.totalInput < 20_000 || cur.uncachedInput < 15_000) {
+        continue;
+      }
       let prev = null;
       for (let j = i + 1; j < items.length; j += 1) {
-        if (items[j].convId === cur.convId && items[j].totalInput >= 20_000 && items[j].cacheHitPct !== null) {
+        if (
+          !items[j].isSafetyAudit &&
+          items[j].convId === cur.convId &&
+          items[j].totalInput >= 20_000 &&
+          items[j].cacheHitPct !== null
+        ) {
           prev = items[j];
           break;
+        }
+      }
+      if (!prev && cur.convId) {
+        try {
+          const prevRow = prevStmt.get(cur.convId, cur.createdAtMs, cur.createdAtMs, cur.stepIndex);
+          if (prevRow) {
+            const pIn = Number(prevRow.input_tokens || 0);
+            const pCache = Number(prevRow.cache_read_tokens || 0);
+            const pTot = pIn + pCache;
+            if (pTot >= 20_000) {
+              prev = {
+                createdAtMs: Number(prevRow.created_at_ms || 0),
+                model: prevRow.upstream_model || prevRow.model || '',
+                upstreamModel: prevRow.upstream_model || null,
+                totalInput: pTot,
+                cacheHitPct: Math.round((pCache / pTot) * 100),
+              };
+            }
+          }
+        } catch {
+          // Ignore cross-page lookup error
         }
       }
       if (!prev) continue;
@@ -1713,14 +1775,33 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         (prev.cacheHitPct >= 50 && cur.cacheHitPct <= 25) ||
         prev.cacheHitPct - cur.cacheHitPct >= 50;
       if (!sharpDrop) continue;
+
       const gapMs = Math.max(0, cur.createdAtMs - prev.createdAtMs);
+      const gapMin = Math.max(1, Math.round(gapMs / 60_000));
+      cur.cacheDropGapMin = gapMin;
       if ((prev.upstreamModel || prev.model) !== (cur.upstreamModel || cur.model)) {
         cur.cacheDropReason = 'model_switch';
+        cur.cacheDropDetail = `切换模型导致缓存重建`;
       } else if (gapMs > 5 * 60_000) {
         cur.cacheDropReason = 'idle_ttl';
+        cur.cacheDropDetail = `空闲 ${gapMin}m 超过缓存保活期`;
+      } else if (gapMs > 2 * 60_000 && cur.totalInput < prev.totalInput * 0.55) {
+        cur.cacheDropReason = 'host_restart';
+        cur.cacheDropDetail = `上下文突降或宿主/服务重建`;
       } else {
         cur.cacheDropReason = 'prefix_break';
+        cur.cacheDropDetail = `活跃期内前缀变动（规则/工具/路由跳变）`;
       }
+      cacheDropCount += 1;
+    }
+
+    let finalTotalCount = totalCount;
+    let finalItems = items;
+    if (statusFilter === 'cache_drop') {
+      const droppedOnly = items.filter((it) => Boolean(it.cacheDropReason));
+      finalTotalCount = droppedOnly.length;
+      cacheDropCount = droppedOnly.length;
+      finalItems = droppedOnly.slice(offset, offset + limit);
     }
 
     return {
@@ -1732,12 +1813,13 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       status: statusFilter,
       limit,
       offset,
-      totalCount,
-      hasMore: offset + items.length < totalCount,
+      totalCount: finalTotalCount,
+      hasMore: offset + finalItems.length < finalTotalCount,
       summary: {
-        totalCount,
+        totalCount: finalTotalCount,
         okCount,
         errorCount,
+        cacheDropCount,
         totalInput,
         uncachedInput,
         cacheRead,
@@ -1748,7 +1830,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         avgTokPerSec,
       },
       models,
-      items,
+      items: finalItems,
     };
   } catch {
     return {
@@ -2217,7 +2299,7 @@ export function detectActiveHeavySession(
     if (!row || !row.conv_id) return { active: false };
     const lastStepAtMs = Number(row.last_step_at_ms || 0);
     const idleSec = Math.max(0, Math.round((nowMs - lastStepAtMs) / 1000));
-    return {
+      return {
       active: true,
       convId: String(row.conv_id),
       contextTokens: Number(row.latest_context_tokens || 0),
@@ -2234,4 +2316,579 @@ export function detectActiveHeavySession(
       // Ignore close error
     }
   }
+}
+
+/**
+ * Classify a model ID into one of the 4 detailed quota pools.
+ */
+export function classifyModelQuotaPool(modelId) {
+  const lower = String(modelId || '').trim().toLowerCase();
+  if (!lower || isSafetyAuditModelId(lower)) return null;
+  if (lower.includes('argon')) return 'gemini_argon';
+  if (lower.includes('carbon')) return 'gemini_carbon';
+  if (
+    lower.includes('claude') ||
+    lower.includes('opus') ||
+    lower.includes('sonnet') ||
+    lower.includes('haiku') ||
+    lower.includes('fable') ||
+    lower.includes('gpt') ||
+    lower.includes('codex') ||
+    /(^|[-_/])o[134]($|[-_/])/.test(lower)
+  ) {
+    return 'gpt_claude';
+  }
+  return 'gemini_standard';
+}
+
+function createEmptyPoolAcc() {
+  return {
+    tokens1h: 0,
+    tokens5h: 0,
+    tokens7d: 0,
+    weighted1h: 0,
+    weighted5h: 0,
+    cost1hUsd: 0,
+    cost5hUsd: 0,
+    cost7dUsd: 0,
+    calls1h: 0,
+    calls5h: 0,
+    calls7d: 0,
+  };
+}
+
+/**
+ * Aggregate 1h / 5h / 7d local burn stats by 4 detailed quota pools and 2 parent pools.
+ * Strictly local read-only query against telemetry_cache.db.
+ */
+export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
+  const pools = {
+    gemini_standard: createEmptyPoolAcc(),
+    gemini_argon: createEmptyPoolAcc(),
+    gemini_carbon: createEmptyPoolAcc(),
+    gpt_claude: createEmptyPoolAcc(),
+  };
+  const parents = {
+    gemini: createEmptyPoolAcc(),
+    gpt_claude: createEmptyPoolAcc(),
+  };
+
+  const db = openReadOnlyCacheDb(cacheDbPath);
+  if (!db) return { pools, parents, nowMs };
+  try {
+    const cutoff7d = Math.max(0, nowMs - 7 * DAY_MS);
+    const cutoff5h = Math.max(0, nowMs - 5 * 3600 * 1000);
+    const cutoff1h = Math.max(0, nowMs - 3600 * 1000);
+    const hasUpstream = dbHasUpstreamModelCols(db, cacheDbPath);
+    const upstreamExpr = hasUpstream ? 'upstream_model' : 'NULL AS upstream_model';
+
+    const rows = db
+      .prepare(
+        `SELECT created_at_ms, model, ${upstreamExpr},
+                input_tokens, cache_read_tokens, output_tokens
+         FROM step_ledger
+         WHERE step_type = 'PLANNER_RESPONSE'
+           AND created_at_ms >= ?`
+      )
+      .all(cutoff7d);
+
+    for (const r of rows) {
+      const effModel = String(r.upstream_model || r.model || '').trim();
+      const poolKey = classifyModelQuotaPool(effModel);
+      if (!poolKey || !pools[poolKey]) continue;
+      const parentKey = poolKey === 'gpt_claude' ? 'gpt_claude' : 'gemini';
+      const ts = Number(r.created_at_ms || 0);
+      const uIn = Math.max(0, Number(r.input_tokens || 0));
+      const cRead = Math.max(0, Number(r.cache_read_tokens || 0));
+      const out = Math.max(0, Number(r.output_tokens || 0));
+      const totalTok = uIn + cRead + out;
+      // Weight output and uncached input closer to real quota burn than cheap cached prefix reads.
+      const weightedTok = uIn + Math.round(cRead * 0.1) + out * 4;
+      const rates = resolveModelPricingRates(effModel, ts);
+      const costUsd =
+        (uIn * rates.uncached + cRead * rates.cacheRead + out * rates.output) / 1_000_000;
+
+      const addTo = (acc) => {
+        acc.tokens7d += totalTok;
+        acc.cost7dUsd += costUsd;
+        acc.calls7d += 1;
+        if (ts >= cutoff5h) {
+          acc.tokens5h += totalTok;
+          acc.weighted5h += weightedTok;
+          acc.cost5hUsd += costUsd;
+          acc.calls5h += 1;
+        }
+        if (ts >= cutoff1h) {
+          acc.tokens1h += totalTok;
+          acc.weighted1h += weightedTok;
+          acc.cost1hUsd += costUsd;
+          acc.calls1h += 1;
+        }
+      };
+      addTo(pools[poolKey]);
+      addTo(parents[parentKey]);
+    }
+    return { pools, parents, nowMs };
+  } catch {
+    return { pools, parents, nowMs };
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+const HOTSPOT_TRANSCRIPT_CACHE = new Map();
+
+function inferAppDataDirFromCacheDb(cacheDbPath) {
+  if (!cacheDbPath || typeof cacheDbPath !== 'string') return '';
+  const normalized = path.resolve(cacheDbPath);
+  const parts = normalized.split(path.sep);
+  const idx = parts.findIndex((p) => p.toLowerCase() === 'sidecar_data');
+  if (idx > 0) {
+    return parts.slice(0, idx).join(path.sep);
+  }
+  return '';
+}
+
+function findTranscriptFileForConv(appDataDir, convId) {
+  if (!appDataDir || !convId || !/^[a-zA-Z0-9._-]{4,128}$/.test(convId)) return '';
+  const candidates = [
+    path.join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl'),
+    path.join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript_full.jsonl'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+function parseHotspotsFromTranscript(filePath, limit = 5) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return null;
+    const sig = `${st.mtimeMs}:${st.size}`;
+    const cached = HOTSPOT_TRANSCRIPT_CACHE.get(filePath);
+    if (cached && cached.sig === sig) {
+      return cached.items.slice(0, limit);
+    }
+
+    // Read up to last 4MB to keep latency minimal on huge transcripts
+    const maxBytes = 4 * 1024 * 1024;
+    let raw = '';
+    if (st.size <= maxBytes) {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } else {
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(maxBytes);
+        const bytesRead = fs.readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
+        raw = buf.subarray(0, bytesRead).toString('utf8');
+        const nl = raw.indexOf('\n');
+        if (nl >= 0) raw = raw.slice(nl + 1);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+
+    const lines = raw.split(/\r?\n/);
+    // Keep only steps after the most recent CHECKPOINT/CONTEXT_SUMMARY compaction if present
+    let startIdx = 0;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const ln = lines[i];
+      if (!ln) continue;
+      if (ln.includes('"CHECKPOINT"') || ln.includes('<CONTEXT_SUMMARY>')) {
+        startIdx = i;
+        break;
+      }
+    }
+
+    const entries = [];
+    let lastToolNameByIndex = new Map();
+    for (let i = startIdx; i < lines.length; i += 1) {
+      const ln = lines[i];
+      if (!ln || ln[0] !== '{') continue;
+      let obj;
+      try {
+        obj = JSON.parse(ln);
+      } catch {
+        continue;
+      }
+      const stepIdx = Number(obj.step_index ?? i);
+      const stepType = String(obj.type || obj.step_type || '').toUpperCase();
+      const createdAtMs = obj.created_at ? Date.parse(obj.created_at) || 0 : Number(obj.created_at_ms || 0);
+
+      // Record tool call names from planner responses so subsequent tool output steps can be labeled
+      if (Array.isArray(obj.tool_calls)) {
+        for (const tc of obj.tool_calls) {
+          const name = String(tc?.name || tc?.function?.name || '').trim();
+          if (name) lastToolNameByIndex.set(stepIdx + 1, name);
+        }
+      }
+
+      const content = typeof obj.content === 'string' ? obj.content : '';
+      const thinking = typeof obj.thinking === 'string' ? obj.thinking : '';
+      const rawChars = content.length + thinking.length;
+      if (rawChars < 240) continue;
+
+      let kind = 'assistant';
+      let toolName = '';
+      if (stepType === 'USER_INPUT' || stepType === 'USER_EXPLICIT') {
+        kind = 'user';
+      } else if (stepType === 'GENERIC' || stepType === 'ERROR_MESSAGE' || stepType.includes('TOOL')) {
+        kind = 'tool';
+        toolName = String(obj.tool_name || obj.name || lastToolNameByIndex.get(stepIdx) || '').trim();
+      } else if (stepType === 'PLANNER_RESPONSE') {
+        kind = thinking.length > content.length * 1.4 ? 'thinking' : 'assistant';
+      } else if (stepType === 'SYSTEM_MESSAGE' || stepType === 'SYSTEM_SDK') {
+        kind = 'system';
+      }
+
+      const estTokens = Math.max(1, Math.round(rawChars / 3.4));
+      const compactPreview = (content || thinking)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 90);
+      const label =
+        kind === 'tool'
+          ? toolName
+            ? `工具输出 · ${toolName}`
+            : `工具输出 #${stepIdx}`
+          : kind === 'user'
+            ? `用户输入 #${stepIdx}`
+            : kind === 'thinking'
+              ? `模型思考 #${stepIdx}`
+              : kind === 'system'
+                ? `系统注入 #${stepIdx}`
+                : `模型回复 #${stepIdx}`;
+
+      entries.push({
+        stepIndex: stepIdx,
+        kind,
+        toolName,
+        label,
+        preview: compactPreview,
+        estTokens,
+        chars: rawChars,
+        createdAtMs,
+      });
+    }
+
+    entries.sort((a, b) => b.estTokens - a.estTokens);
+    const totalEst = entries.reduce((acc, e) => acc + e.estTokens, 0);
+    const top = entries.slice(0, 10).map((e, idx) => ({
+      ...e,
+      rank: idx + 1,
+      sharePct: totalEst > 0 ? Number(((e.estTokens / totalEst) * 100).toFixed(1)) : 0,
+    }));
+
+    if (HOTSPOT_TRANSCRIPT_CACHE.size > 32) {
+      const oldestKey = HOTSPOT_TRANSCRIPT_CACHE.keys().next().value;
+      if (oldestKey) HOTSPOT_TRANSCRIPT_CACHE.delete(oldestKey);
+    }
+    HOTSPOT_TRANSCRIPT_CACHE.set(filePath, { sig, items: top });
+    return top.slice(0, limit);
+  } catch {
+    return null;
+  }
+}
+
+function queryContextHotspotsFromDb(db, { convId, totalUsed = 0, appDataDir = '', limit = 5 } = {}) {
+  const safeLimit = Math.max(1, Math.min(10, Number(limit) || 5));
+  if (!convId || convId === '__new_conversation__') return [];
+
+  const transcriptPath = findTranscriptFileForConv(appDataDir, convId);
+  if (transcriptPath) {
+    const parsed = parseHotspotsFromTranscript(transcriptPath, safeLimit);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const denom = Math.max(totalUsed, parsed.reduce((a, b) => a + b.estTokens, 0), 1);
+      return parsed.map((item, idx) => ({
+        ...item,
+        rank: idx + 1,
+        sharePct: Number(Math.min(100, (item.estTokens / denom) * 100).toFixed(1)),
+      }));
+    }
+  }
+
+  // Fallback: derive top context-expanding turns directly from step_ledger deltas
+  try {
+    const rows = db
+      .prepare(
+        `SELECT step_index, step_type, created_at_ms, model,
+                input_tokens, cache_read_tokens, output_tokens,
+                content_chars, thinking_chars, tool_calls_count
+         FROM step_ledger
+         WHERE conv_id = ?
+         ORDER BY step_index ASC, created_at_ms ASC`
+      )
+      .all(convId);
+    if (!rows.length) return [];
+
+    let start = 0;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (String(rows[i].step_type || '').toUpperCase() === 'CHECKPOINT') {
+        start = i + 1;
+        break;
+      }
+    }
+
+    const candidates = [];
+    let prevCtx = 0;
+    for (let i = start; i < rows.length; i += 1) {
+      const r = rows[i];
+      const stType = String(r.step_type || '').toUpperCase();
+      const stepIndex = Number(r.step_index || i);
+      const createdAtMs = Number(r.created_at_ms || 0);
+      const chars = Number(r.content_chars || 0) + Number(r.thinking_chars || 0);
+
+      if (stType === 'PLANNER_RESPONSE') {
+        const curCtx = Number(r.input_tokens || 0) + Number(r.cache_read_tokens || 0);
+        const outTok = Number(r.output_tokens || 0);
+        const deltaIn = prevCtx > 0 ? Math.max(0, curCtx - prevCtx) : Math.max(0, curCtx - BASE_SYSTEM_ESTIMATE);
+        prevCtx = curCtx + outTok;
+        const estTokens = Math.max(deltaIn, outTok, Math.round(chars / 3.4));
+        if (estTokens < 300) continue;
+        const hasTools = Number(r.tool_calls_count || 0) > 0;
+        candidates.push({
+          stepIndex,
+          kind: deltaIn > outTok * 1.8 ? 'tool' : 'assistant',
+          toolName: '',
+          label:
+            deltaIn > outTok * 1.8
+              ? `第 #${stepIndex} 步上下文增量（工具/附件）`
+              : hasTools
+                ? `第 #${stepIndex} 步回复与工具调用`
+                : `第 #${stepIndex} 步模型回复`,
+          preview: `${String(r.model || '').trim() || '模型'} · 新增约 ${estTokens.toLocaleString('en-US')} tok`,
+          estTokens,
+          chars,
+          createdAtMs,
+        });
+      } else if (chars >= 800) {
+        const estTokens = Math.round(chars / 3.4);
+        candidates.push({
+          stepIndex,
+          kind: stType === 'USER_INPUT' ? 'user' : 'tool',
+          toolName: '',
+          label: stType === 'USER_INPUT' ? `用户输入 #${stepIndex}` : `工具输出 #${stepIndex}`,
+          preview: `约 ${chars.toLocaleString('en-US')} 字符`,
+          estTokens,
+          chars,
+          createdAtMs,
+        });
+      }
+    }
+
+    candidates.sort((a, b) => b.estTokens - a.estTokens);
+    const denom = Math.max(totalUsed, candidates.reduce((a, b) => a + b.estTokens, 0), 1);
+    return candidates.slice(0, safeLimit).map((item, idx) => ({
+      ...item,
+      rank: idx + 1,
+      sharePct: Number(Math.min(100, (item.estTokens / denom) * 100).toFixed(1)),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function queryContextHotspots(cacheDbPath, { convId = '', appDataDir = '', limit = 5 } = {}) {
+  const db = openReadOnlyCacheDb(cacheDbPath);
+  if (!db) return { ok: true, convId, items: [] };
+  try {
+    const row = convId
+      ? db.prepare(`SELECT latest_context_tokens FROM conv_latest_metrics WHERE conv_id = ?`).get(convId)
+      : null;
+    const totalUsed = Number(row?.latest_context_tokens || 0);
+    const items = queryContextHotspotsFromDb(db, {
+      convId,
+      totalUsed,
+      appDataDir: appDataDir || inferAppDataDirFromCacheDb(cacheDbPath),
+      limit,
+    });
+    return { ok: true, convId, totalUsed, items };
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+function escapeCsvCell(val) {
+  let str = val === null || val === undefined ? '' : String(val);
+  // Mitigate CSV formula injection when opened in Excel
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+const DROP_REASON_ZH = {
+  model_switch: '切换模型',
+  idle_ttl: '空闲超时',
+  host_restart: '宿主/服务重建',
+  prefix_break: '前缀变动',
+};
+
+/**
+ * Build UTF-8 BOM CSV export for usage summary or per-request logs.
+ */
+export function buildUsageExportCsv(cacheDbPath, opts = {}) {
+  const mode = opts.mode === 'summary' ? 'summary' : 'requests';
+  const scope = opts.scope === 'global' ? 'global' : 'current';
+  const range = ['today', '7d', '30d'].includes(opts.range) ? opts.range : 'today';
+  const convId = typeof opts.convId === 'string' ? opts.convId.trim() : '';
+  const model = typeof opts.model === 'string' ? opts.model.trim() : '';
+  const status = ['all', 'ok', 'error', 'cache_drop'].includes(opts.status) ? opts.status : 'all';
+  const convTitleMap = opts.convTitleMap instanceof Map ? opts.convTitleMap : null;
+
+  const lines = [];
+  if (mode === 'summary') {
+    const snap = queryTelemetrySnapshot(cacheDbPath, {
+      scope,
+      range,
+      convId: scope === 'current' ? convId : '',
+      isExplicitConvId: scope === 'current',
+    });
+    const models = Array.isArray(snap?.tokenUsage?.models) ? snap.tokenUsage.models : [];
+    lines.push(
+      [
+        '模型',
+        '请求次数',
+        '总Token',
+        '未命中输入',
+        '缓存命中',
+        '输出Token',
+        '缓存命中率(%)',
+        '估算费用(USD)',
+        '占比(%)',
+        '类型',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    for (const m of models) {
+      lines.push(
+        [
+          m.id || m.label || '',
+          m.calls ?? 0,
+          m.totalTokens ?? 0,
+          m.uncachedInput ?? 0,
+          m.cacheRead ?? 0,
+          m.output ?? 0,
+          m.cacheHitPct ?? '',
+          m.isSafetyAudit ? (m.auditMeta?.estimatedRefCostUsd ?? '') : (m.estimatedCostUsd ?? ''),
+          m.sharePct ?? 0,
+          m.isSafetyAudit ? '安全审查(估算)' : '常规调用',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  } else {
+    const res = queryRequestLogs(cacheDbPath, {
+      scope,
+      range,
+      convId,
+      model,
+      status,
+      limit: 200,
+      offset: 0,
+      convTitleMap,
+    });
+    // Collect up to 2000 rows via simple paging if needed
+    const allItems = [...(res.items || [])];
+    let curOffset = allItems.length;
+    while (res.hasMore && allItems.length < 2000) {
+      const next = queryRequestLogs(cacheDbPath, {
+        scope,
+        range,
+        convId,
+        model,
+        status,
+        limit: 200,
+        offset: curOffset,
+        convTitleMap,
+      });
+      if (!next.items || next.items.length === 0) break;
+      allItems.push(...next.items);
+      curOffset += next.items.length;
+      if (!next.hasMore) break;
+    }
+
+    lines.push(
+      [
+        '时间',
+        '会话标题',
+        '工作区',
+        '步骤',
+        '模型',
+        '请求模型',
+        '总输入',
+        '缓存命中',
+        '未命中输入',
+        '输出',
+        '思考Token',
+        '缓存命中率(%)',
+        '缓存失效原因',
+        'TTFT(ms)',
+        '耗时(ms)',
+        '速度(tok/s)',
+        '估算费用(USD)',
+        '状态',
+        '错误/备注',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    for (const row of allItems) {
+      const iso = row.createdAtMs ? new Date(row.createdAtMs).toISOString().replace('T', ' ').slice(0, 19) : '';
+      const dropLabel = row.cacheDropReason
+        ? `${DROP_REASON_ZH[row.cacheDropReason] || row.cacheDropReason}${row.cacheDropGapMin ? `(${row.cacheDropGapMin}m)` : ''}`
+        : '';
+      lines.push(
+        [
+          iso,
+          row.convTitle || row.convId || '',
+          row.convWorkspace || '',
+          row.stepIndex ?? 0,
+          row.model || '',
+          row.requestedModelLabel || row.requestedModel || '',
+          row.totalInput ?? 0,
+          row.cacheRead ?? 0,
+          row.uncachedInput ?? 0,
+          row.output ?? 0,
+          row.thinkingTokens ?? '',
+          row.cacheHitPct ?? '',
+          dropLabel,
+          row.ttftMs ?? '',
+          row.durationMs ?? '',
+          row.tokPerSec ?? '',
+          row.isSafetyAudit ? (row.auditRefCostUsd ?? '') : (row.estimatedCostUsd ?? ''),
+          row.statusLabel || row.status || '',
+          row.errorText || '',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `agy-usage-${mode}-${scope}-${range}-${stamp}.csv`;
+  return {
+    filename,
+    csv: `\uFEFF${lines.join('\r\n')}\r\n`,
+    rowCount: Math.max(0, lines.length - 1),
+  };
 }

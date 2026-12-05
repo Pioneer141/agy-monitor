@@ -177,6 +177,10 @@ function createDetailRow({ label, pillText, pillClass, valueText, title }) {
  */
 export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvContext, onToast } = {}) {
   const card = document.querySelector(".token-usage-card");
+  const headerEl = card ? card.querySelector(".token-card-header") : null;
+  const titleBarEl = card ? card.querySelector(".token-title-bar") : null;
+  const titleLeftEl = card ? card.querySelector(".token-title-left") : null;
+  const totalMetaEl = card ? card.querySelector(".token-total-meta") : null;
   const container = document.getElementById("tokenModelsList");
   const totalCountEl = document.getElementById("tokenTotalCount");
   const totalCostEl = document.getElementById("tokenTotalCost");
@@ -184,8 +188,10 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
 
   // Per-request records modal DOM nodes
   const openRequestsBtn = document.getElementById("tokenRequestsBtn");
+  const tokenExportBtn = document.getElementById("tokenExportBtn");
   const reqModal = document.getElementById("tokenRequestsModal");
   const reqScopeBadgeEl = document.getElementById("reqModalScopeBadge");
+  const reqExportBtn = document.getElementById("reqModalExportBtn");
   const reqRefreshBtn = document.getElementById("reqModalRefreshBtn");
   const reqModelSelect = document.getElementById("reqModelFilter");
   const reqSummaryBar = document.getElementById("reqSummaryBar");
@@ -219,10 +225,87 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
   let activeRange = "today";
   let lastSnapshot = null;
   let lastModelsSig = "";
+  let lastHeaderTextSig = "";
+  let lastObservedHeaderWidth = -1;
+  let headerLayoutRaf = 0;
   let hasUserToggled = false;
   let destroyed = false;
   const expandedNames = new Set();
   const cleanups = [];
+  const collapseActionBtns = [tokenExportBtn, openHeatmapBtn, openRequestsBtn].filter(Boolean);
+
+  function measureLeftSingleLineWidth() {
+    if (!titleLeftEl || !titleLeftEl.children) return 0;
+    const style =
+      typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(titleLeftEl)
+        : null;
+    const gap = parseFloat(style?.columnGap || style?.gap || "6") || 6;
+    let total = 0;
+    let count = 0;
+    for (const child of titleLeftEl.children) {
+      if (child.hidden || typeof child.getBoundingClientRect !== "function") continue;
+      const w = child.getBoundingClientRect().width;
+      if (w > 0) {
+        total += w;
+        count += 1;
+      }
+    }
+    return total + Math.max(0, count - 1) * gap;
+  }
+
+  function syncTokenHeaderLayout() {
+    if (
+      destroyed ||
+      !titleBarEl ||
+      !titleLeftEl ||
+      !totalMetaEl ||
+      typeof titleBarEl.getBoundingClientRect !== "function" ||
+      typeof totalMetaEl.getBoundingClientRect !== "function"
+    ) {
+      return;
+    }
+    const availWidth = titleBarEl.getBoundingClientRect().width;
+    if (!Number.isFinite(availWidth) || availWidth <= 0) return;
+
+    for (const btn of collapseActionBtns) {
+      btn.classList.remove("is-icon-only");
+    }
+    titleBarEl.classList.remove("is-compact-total");
+
+    const barStyle =
+      typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(titleBarEl)
+        : null;
+    const barGap = parseFloat(barStyle?.columnGap || barStyle?.gap || "10") || 10;
+    const fits = () => {
+      const leftW = measureLeftSingleLineWidth();
+      const metaW = totalMetaEl.getBoundingClientRect().width;
+      return leftW + metaW + barGap <= availWidth - 2;
+    };
+
+    if (fits()) return;
+
+    for (const btn of collapseActionBtns) {
+      btn.classList.add("is-icon-only");
+      if (fits()) return;
+    }
+
+    titleBarEl.classList.add("is-compact-total");
+  }
+
+  function scheduleHeaderLayoutSync() {
+    if (destroyed) return;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      syncTokenHeaderLayout();
+      return;
+    }
+    if (headerLayoutRaf) return;
+    headerLayoutRaf = window.requestAnimationFrame(() => {
+      headerLayoutRaf = 0;
+      syncTokenHeaderLayout();
+    });
+  }
 
   const reqState = {
     open: false,
@@ -301,6 +384,12 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         totalCostEl.textContent = formatUsd(totalCostUsd);
         totalCostEl.title = "";
       }
+    }
+
+    const headerTextSig = `${totalCountEl?.textContent || ""}|${totalCostEl?.textContent || ""}`;
+    if (headerTextSig !== lastHeaderTextSig) {
+      lastHeaderTextSig = headerTextSig;
+      scheduleHeaderLayoutSync();
     }
 
     if (!hasUserToggled && expandedNames.size === 0 && models[0]?.model) {
@@ -836,17 +925,26 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         const hitPct = Number(row.cacheHitPct);
         const hitTier = hitPct >= 70 ? "is-high" : hitPct >= 30 ? "is-mid" : "is-low";
         hitPill.className = `req-hit-pill ${hitTier}`;
+        hitPill.textContent = `${hitPct}%`;
+        tdHit.appendChild(hitPill);
+
         const dropLabels = {
-          prefix_break: { tag: " 击穿", tip: "活跃对话内前缀缓存骤降（可能是规则/MCP 变动或上游路由漂移）" },
-          idle_ttl: { tag: " 过期", tip: "与上轮间隔超过 5 分钟，服务端隐式缓存过期重算" },
-          model_switch: { tag: " 切模", tip: "切换模型/档位导致前缀缓存重算" },
+          prefix_break: { tag: "前缀变动", cls: "is-prefix", tip: "活跃对话内前缀缓存骤降（规则/工具/路由变动）" },
+          idle_ttl: { tag: "空闲超时", cls: "is-idle", tip: "与上轮间隔超过 5 分钟，服务端隐式缓存过期重算" },
+          model_switch: { tag: "切换模型", cls: "is-switch", tip: "切换模型或档位导致前缀缓存重算" },
+          host_restart: { tag: "宿主重建", cls: "is-restart", tip: "上下文突降或宿主/服务重启重建" },
         };
         const dropInfo = row.cacheDropReason ? dropLabels[row.cacheDropReason] : null;
-        hitPill.textContent = dropInfo ? `${hitPct}%${dropInfo.tag}` : `${hitPct}%`;
         if (dropInfo) {
-          hitPill.title = `${hitPct}% · ${dropInfo.tip}`;
+          const dropBadge = document.createElement("span");
+          dropBadge.className = `req-cache-drop-badge ${dropInfo.cls}`;
+          dropBadge.textContent =
+            row.cacheDropReason === "idle_ttl" && row.cacheDropGapMin
+              ? `超时${row.cacheDropGapMin}m`
+              : dropInfo.tag;
+          dropBadge.title = row.cacheDropDetail || dropInfo.tip;
+          tdHit.appendChild(dropBadge);
         }
-        tdHit.appendChild(hitPill);
       }
 
       // 6. 费用
@@ -1028,6 +1126,68 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     el.addEventListener("click", onCloseClick);
     cleanups.push(() => el.removeEventListener("click", onCloseClick));
   });
+
+  let exportBusy = false;
+  async function exportUsageCsv({ mode = "summary", scope, range, status = "all", model = "" } = {}) {
+    if (exportBusy || !apiFetch) return;
+    exportBusy = true;
+    try {
+      const ctx = typeof getActiveConvContext === "function" ? getActiveConvContext() : {};
+      const params = new URLSearchParams();
+      params.set("mode", mode);
+      params.set("scope", scope || activeScope);
+      params.set("range", range || activeRange);
+      if (status && status !== "all") params.set("status", status);
+      if (model) params.set("model", model);
+      if ((scope || activeScope) === "current" && ctx?.convId) {
+        params.set("convId", ctx.convId);
+      }
+      const res = await requestJson(apiFetch, `/api/usage/export?${params.toString()}`);
+      if (!res || !res.ok) throw new Error(res?.error || "export_failed");
+      const csvText = typeof res.csv === "string" ? res.csv : "";
+      const filename = res.filename || `agy-usage-${mode}.csv`;
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      onToast?.(
+        tr("usage.exportSuccess", "已导出 {count} 条记录到 {file}", {
+          count: Number(res.rowCount || 0),
+          file: filename,
+        }),
+        "success",
+      );
+    } catch (err) {
+      onToast?.(tr("usage.exportFailed", "导出表格失败：{msg}", { msg: err?.message || "请重试" }), "error");
+    } finally {
+      exportBusy = false;
+    }
+  }
+
+  if (tokenExportBtn) {
+    const onCardExportClick = () =>
+      void exportUsageCsv({ mode: "summary", scope: activeScope, range: activeRange });
+    tokenExportBtn.addEventListener("click", onCardExportClick);
+    cleanups.push(() => tokenExportBtn.removeEventListener("click", onCardExportClick));
+  }
+
+  if (reqExportBtn) {
+    const onReqExportClick = () =>
+      void exportUsageCsv({
+        mode: "requests",
+        scope: reqState.scope,
+        range: reqState.range,
+        status: reqState.status,
+        model: reqState.model,
+      });
+    reqExportBtn.addEventListener("click", onReqExportClick);
+    cleanups.push(() => reqExportBtn.removeEventListener("click", onReqExportClick));
+  }
 
   if (reqRefreshBtn) {
     const onRefreshClick = () => void fetchRequestLogs();
@@ -1430,7 +1590,40 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
   document.addEventListener("keydown", onKeyDown, true);
   cleanups.push(() => document.removeEventListener("keydown", onKeyDown, true));
 
+  if (headerEl && typeof ResizeObserver === "function") {
+    const headerRo = new ResizeObserver((entries) => {
+      const nextWidth = entries?.[0]?.contentRect?.width ?? 0;
+      if (Math.abs(nextWidth - lastObservedHeaderWidth) < 0.5) return;
+      lastObservedHeaderWidth = nextWidth;
+      scheduleHeaderLayoutSync();
+    });
+    headerRo.observe(headerEl);
+    cleanups.push(() => headerRo.disconnect());
+  }
+
+  if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
+    const htmlMo = new MutationObserver(() => {
+      scheduleHeaderLayoutSync();
+    });
+    htmlMo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    cleanups.push(() => htmlMo.disconnect());
+  }
+
+  cleanups.push(() => {
+    if (headerLayoutRaf && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(headerLayoutRaf);
+      headerLayoutRaf = 0;
+    }
+  });
+
+  if (typeof document !== "undefined" && document.fonts?.ready?.then) {
+    document.fonts.ready.then(() => {
+      if (!destroyed) scheduleHeaderLayoutSync();
+    });
+  }
+
   render();
+  scheduleHeaderLayoutSync();
 
   return {
     update(tokenUsage) {
@@ -1450,7 +1643,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     setTranslator(nextT) {
       translator = nextT;
       lastModelsSig = "";
+      lastHeaderTextSig = "";
       render();
+      scheduleHeaderLayoutSync();
       if (reqState.open && reqState.lastData) {
         syncReqModalFilterDom();
         renderReqRows(reqState.lastData);

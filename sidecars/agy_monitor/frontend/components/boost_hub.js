@@ -26,6 +26,7 @@ export const BOOST_ITEMS = Object.freeze([
     imageAssetId: "context-benchmark",
     imageAlt: "上下文优化实测收益：132 轮真实长会话净砍约 226KB（88K–90K tokens），排除系统底噪后净省 26%–27%",
     imageCaption: "实测回放（132 轮真实开发长窗）：净省约 226KB（88K–90K tokens），动态上下文降 26%–27%，点击可放大",
+    runtimeMode: "outputSlim",
   }),
   Object.freeze({
     key: "sessionHandoff",
@@ -129,6 +130,16 @@ export const BOOST_ITEMS = Object.freeze([
     intro:
       "纯本地官方钩子（零侵入、全防封可用）：专治 Monorepo 多模块项目，读写深层目录时自动按需注入工作区根以下 AGENTS.md/GEMINI.md，每会话仅注入一次，绝不重复载根目录。",
     runtimeMode: "nestedRules",
+  }),
+  Object.freeze({
+    key: "shellSnapshot",
+    tier: "optional",
+    defaultEnabled: false,
+    title: "命令快照回滚",
+    shortDesc: "改写命令前留快照，掌握页可对比撤回",
+    intro:
+      "纯本地官方钩子（全防封零侵入）：在 Git 仓库运行改写类命令前自动无感留底（不污染 stash 列表），补齐原生撤回盲区；「掌握」页对应命令旁可直接对比或一键安全撤回。",
+    runtimeMode: "shellSnapshot",
   }),
   Object.freeze({
     key: "chatUxBoost",
@@ -672,6 +683,56 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
             : "尚未启用；适合 Monorepo 多模块项目，按需加载子目录规范且不拖累普通对话。";
         }
       }
+      return;
+    }
+
+    if (mode === "shellSnapshot") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "命令改文件快照留底状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const count = Number(data.count || 0);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "留底中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "已存快照数";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${count} / ${data.maxEntries || 60} 条`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "自动留存期";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${data.ttlDays || 14} 天`;
+      if (runtimeSummaryEl) {
+        const top = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+        if (top && top.command) {
+          runtimeSummaryEl.textContent = `最近快照 [${top.snapshotSha}]：${top.command}（可在「掌握」页对应命令旁直接对比或撤回）。`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "待命中；当模型在 Git 仓库运行改写类 Shell 命令前自动无感留底，不污染工作区与 stash 列表。"
+            : "尚未启用；开启后在「掌握」页的命令记录旁提供「对比」与「撤回」按钮。";
+        }
+      }
+      return;
+    }
+
+    if (mode === "outputSlim") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "原生命令大日志自动瘦身（已内置）";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const slimmed = Number(data.totalSlimmed || 0);
+      const savedKb = (Number(data.totalSavedBytes || 0) / 1024).toFixed(1);
+      const savedTok = Number(data.estSavedTokens || 0).toLocaleString("en-US");
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "自动护航中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "累计瘦身次数";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${slimmed} 次（接管 ${Number(data.totalIntercepted || 0)} 次）`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "累计削减输出";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${savedKb} KB（≈${savedTok} tok）`;
+      if (runtimeSummaryEl) {
+        const latest = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+        runtimeSummaryEl.textContent = latest
+          ? `最近瘦身：${latest.command}（${(latest.origBytes / 1024).toFixed(1)}KB → ${(latest.slimBytes / 1024).toFixed(1)}KB，完整日志已落盘可查）。`
+          : "超过 8.5KB 的测试/构建/日志原生命令输出会自动折叠保留头尾与报错行，防止触发 10KB 溢盘重读。";
+      }
     }
   }
 
@@ -688,7 +749,11 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
               ? "/api/boost/sandbox-memory-status"
               : mode === "nestedRules"
                 ? "/api/boost/nested-rules-status"
-                : "";
+                : mode === "shellSnapshot"
+                  ? "/api/boost/shell-snapshot-status"
+                  : mode === "outputSlim"
+                    ? "/api/boost/output-slim-status"
+                    : "";
     if (!endpoint) return;
     const seq = ++runtimeReqSeq;
     if (runtimeRefreshBtn) runtimeRefreshBtn.disabled = true;

@@ -156,9 +156,14 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   const container = document.getElementById("quotaCardsStrip");
   const footerBar = document.getElementById("quotaFooterBar");
   const minimalSourceEl = document.getElementById("quotaMinimalSource");
+  const poolsToggleBtn = document.getElementById("quotaPoolsToggleBtn");
+  const poolsPopover = document.getElementById("quotaPoolsPopover");
+  const poolsGrid = document.getElementById("quotaPoolsGrid");
+  const poolsCloseBtn = document.getElementById("quotaPoolsCloseBtn");
 
   let translator = t;
   let enabled = initialEnabled !== false;
+  let poolsOpen = false;
   let state = {
     phase: "loading", // loading | ready | unavailable | disabled
     stale: false,
@@ -166,6 +171,7 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     error: "",
     fetchedAtMs: 0,
     groups: [],
+    detailedPools: [],
   };
   let inFlight = false;
   let destroyed = false;
@@ -176,6 +182,134 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   const cleanups = [];
 
   const tr = (key, fallback, vars) => translate(translator, key, fallback, vars);
+
+  function formatRunwayBrief(runway) {
+    if (!runway || typeof runway !== "object") return "";
+    if (runway.mode === "exhausted") return tr("quota.runwayExhausted", "已耗尽");
+    if (runway.mode === "until_reset") return tr("quota.runwayUntilReset", "可撑至重置");
+    if (runway.mode === "depleting" && Number.isFinite(Number(runway.estimatedRunwaySec))) {
+      const sec = Math.max(60, Math.round(Number(runway.estimatedRunwaySec)));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const dur = h > 0 ? (m > 0 ? `${h}h${m}m` : `${h}h`) : `${Math.max(1, m)}m`;
+      return tr("quota.runwayEst", "约剩 {dur}", { dur });
+    }
+    return "";
+  }
+
+  function formatCompactTok(n) {
+    const v = Math.max(0, Number(n) || 0);
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+    return String(Math.round(v));
+  }
+
+  function setPoolsOpen(nextOpen) {
+    poolsOpen = Boolean(nextOpen) && enabled;
+    if (poolsPopover) poolsPopover.hidden = !poolsOpen;
+    if (poolsToggleBtn) {
+      poolsToggleBtn.setAttribute("aria-expanded", String(poolsOpen));
+      poolsToggleBtn.classList.toggle("is-open", poolsOpen);
+    }
+    if (poolsOpen) renderDetailedPools();
+  }
+
+  function renderDetailedPools() {
+    if (!poolsGrid) return;
+    poolsGrid.textContent = "";
+    const pools = Array.isArray(state.detailedPools) ? state.detailedPools : [];
+    if (pools.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "quota-pools-empty";
+      empty.textContent = tr("quota.fourPoolsEmpty", "暂未读取到配额数据，点击下方配额卡可刷新");
+      poolsGrid.appendChild(empty);
+      return;
+    }
+    const nowMs = Date.now();
+    pools.forEach((pool) => {
+      const card = document.createElement("div");
+      card.className = `quota-pool-item is-${pool.key}`;
+
+      const head = document.createElement("div");
+      head.className = "quota-pool-head";
+      const nameEl = document.createElement("span");
+      nameEl.className = "quota-pool-name";
+      nameEl.textContent = pool.label || pool.shortLabel || pool.key;
+      const badge = document.createElement("span");
+      badge.className = pool.isSharedPool ? "quota-pool-tag is-shared" : "quota-pool-tag";
+      badge.textContent = pool.isSharedPool
+        ? tr("quota.poolShared", "共享主池")
+        : tr("quota.poolDirect", "独立配额");
+      head.appendChild(nameEl);
+      head.appendChild(badge);
+      card.appendChild(head);
+
+      const b5 = pool.fiveHour;
+      const bw = pool.weekly;
+      const pct5 = b5 && !b5.disabled && Number.isFinite(Number(b5.remainingPct)) ? Math.round(Number(b5.remainingPct)) : null;
+      const pctW = bw && !bw.disabled && Number.isFinite(Number(bw.remainingPct)) ? Math.round(Number(bw.remainingPct)) : null;
+
+      const bar = document.createElement("div");
+      bar.className = "quota-pool-bar";
+      const fill = document.createElement("div");
+      fill.className = `quota-pool-fill ${resolveHealthClass(b5 || bw)}`;
+      fill.style.width = `${pct5 !== null ? pct5 : pctW !== null ? pctW : 0}%`;
+      bar.appendChild(fill);
+      card.appendChild(bar);
+
+      const metrics = document.createElement("div");
+      metrics.className = "quota-pool-metrics is-mono";
+      const leftTxt = document.createElement("span");
+      const resetStr = b5 && !b5.isFull && b5.resetTimeMs ? ` (${formatResetCountdown(b5.resetTimeMs, nowMs, tr).short})` : "";
+      leftTxt.textContent = `5h ${pct5 !== null ? `${pct5}%` : "—"}${resetStr} · 周 ${pctW !== null ? `${pctW}%` : "—"}`;
+      const rightTxt = document.createElement("span");
+      const rwText = formatRunwayBrief(pool.runway);
+      rightTxt.className = "quota-pool-runway";
+      rightTxt.textContent = rwText || (pool.tokens5h > 0 ? `5h用 ${formatCompactTok(pool.tokens5h)}` : tr("quota.poolIdle", "近期空闲"));
+      metrics.appendChild(leftTxt);
+      metrics.appendChild(rightTxt);
+      card.appendChild(metrics);
+
+      const foot = document.createElement("div");
+      foot.className = "quota-pool-foot";
+      const shareStr = pool.isSharedPool && pool.shareOfParent5hPct > 0 ? ` · 占主池 ${pool.shareOfParent5hPct}%` : "";
+      const burnStr = pool.tokens1h > 0 ? `近1h ${formatCompactTok(pool.tokens1h)} tok` : "近1h 无消耗";
+      foot.textContent = `5h ${formatCompactTok(pool.tokens5h)} tok${shareStr} · ${burnStr}`;
+      card.appendChild(foot);
+
+      poolsGrid.appendChild(card);
+    });
+  }
+
+  if (poolsToggleBtn) {
+    const onTogglePools = (e) => {
+      e.stopPropagation();
+      setPoolsOpen(!poolsOpen);
+    };
+    poolsToggleBtn.addEventListener("click", onTogglePools);
+    cleanups.push(() => poolsToggleBtn.removeEventListener("click", onTogglePools));
+  }
+  if (poolsCloseBtn) {
+    const onClosePools = (e) => {
+      e.stopPropagation();
+      setPoolsOpen(false);
+    };
+    poolsCloseBtn.addEventListener("click", onClosePools);
+    cleanups.push(() => poolsCloseBtn.removeEventListener("click", onClosePools));
+  }
+  const onDocClickPools = (e) => {
+    if (!poolsOpen) return;
+    if (poolsPopover && poolsPopover.contains(e.target)) return;
+    if (poolsToggleBtn && poolsToggleBtn.contains(e.target)) return;
+    setPoolsOpen(false);
+  };
+  const onDocKeyPools = (e) => {
+    if (e.key === "Escape" && poolsOpen) setPoolsOpen(false);
+  };
+  document.addEventListener("click", onDocClickPools);
+  document.addEventListener("keydown", onDocKeyPools);
+  cleanups.push(() => document.removeEventListener("click", onDocClickPools));
+  cleanups.push(() => document.removeEventListener("keydown", onDocKeyPools));
 
   function stopTimers() {
     if (pollTimer !== null) {
@@ -239,13 +373,14 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
       const pctNum = Number.isFinite(Number(bucket.remainingPct)) ? Number(bucket.remainingPct) : 0;
       pctEl.textContent = `${pctNum}%`;
 
+      const runwayStr = isFiveHour ? formatRunwayBrief(group.runway) : "";
       if (bucket.isFull) {
-        labelEl.textContent = tr("quota.fullAvailable", "满额可用");
+        labelEl.textContent = runwayStr ? `${tr("quota.fullAvailable", "满额可用")} · ${runwayStr}` : tr("quota.fullAvailable", "满额可用");
       } else if (bucket.resetTimeMs) {
         const cd = formatResetCountdown(bucket.resetTimeMs, nowMs, tr);
-        labelEl.textContent = cd.short;
+        labelEl.textContent = runwayStr ? `${cd.short} · ${runwayStr}` : cd.short;
       } else {
-        labelEl.textContent = tr("quota.fullAvailable", "满额可用");
+        labelEl.textContent = runwayStr || tr("quota.fullAvailable", "满额可用");
       }
     }
 
@@ -441,9 +576,20 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
       strongW.textContent = pctW !== null ? `${pctW}%` : "—";
       partW.appendChild(strongW);
 
-      minReadout.appendChild(part5);
-      minReadout.appendChild(sep);
-      minReadout.appendChild(partW);
+      const rwLabel = formatRunwayBrief(group.runway);
+      if (rwLabel) {
+        const rwSpan = document.createElement("span");
+        rwSpan.className = "quota-minimal-runway";
+        rwSpan.textContent = ` · ${rwLabel}`;
+        minReadout.appendChild(part5);
+        minReadout.appendChild(sep);
+        minReadout.appendChild(partW);
+        minReadout.appendChild(rwSpan);
+      } else {
+        minReadout.appendChild(part5);
+        minReadout.appendChild(sep);
+        minReadout.appendChild(partW);
+      }
 
       card.title = [row5h.title, rowWk.title].filter(Boolean).join("\n\n");
       card.appendChild(head);
@@ -480,7 +626,9 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           error: data.error ? String(data.error) : "",
           fetchedAtMs: Number(data.fetchedAtMs) || Date.now(),
           groups: data.groups,
+          detailedPools: Array.isArray(data.detailedPools) ? data.detailedPools : [],
         };
+        if (poolsOpen) renderDetailedPools();
         onQuotaUpdate?.(data);
       } else if (data && data.passiveOnly) {
         state = {

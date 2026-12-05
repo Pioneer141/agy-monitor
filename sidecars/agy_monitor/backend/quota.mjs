@@ -194,6 +194,9 @@ function classifyQuotaGroup(rawGroup, index) {
   if (lowerName.includes('argon') || bucketIds.includes('argon')) {
     return { key: 'argon', label: 'Argon', order: 2, deprecated: true };
   }
+  if (lowerName.includes('carbon') || bucketIds.includes('carbon')) {
+    return { key: 'carbon', label: 'Carbon', order: 3, detailOnly: true };
+  }
   if (
     lowerName.includes('claude') ||
     lowerName.includes('gpt') ||
@@ -226,10 +229,9 @@ export function normalizeQuotaSummary(payload, nowMs = Date.now(), { source = 'o
         : {};
 
   const rawGroups = Array.isArray(root.groups) ? root.groups : [];
-  const groups = rawGroups
+  const allNormalizedGroups = rawGroups
     .map((rawGroup, index) => {
       const meta = classifyQuotaGroup(rawGroup, index);
-      if (meta.deprecated) return null;
       const displayName = typeof rawGroup?.displayName === 'string'
         ? rawGroup.displayName.trim()
         : typeof rawGroup?.display_name === 'string'
@@ -248,6 +250,8 @@ export function normalizeQuotaSummary(payload, nowMs = Date.now(), { source = 'o
         key: meta.key,
         label: meta.label,
         order: meta.order,
+        deprecated: Boolean(meta.deprecated),
+        detailOnly: Boolean(meta.detailOnly),
         displayName,
         description,
         fiveHour,
@@ -257,11 +261,16 @@ export function normalizeQuotaSummary(payload, nowMs = Date.now(), { source = 'o
     })
     .filter(Boolean);
 
+  const groups = allNormalizedGroups.filter((g) => !g.deprecated && !g.detailOnly);
+  const extraPoolGroups = allNormalizedGroups
+    .filter((g) => g.deprecated || g.detailOnly)
+    .map(({ order: _order, deprecated: _dep, detailOnly: _det, ...rest }) => rest);
+
   // Sort consistently: Gemini -> GPT&Claude -> any additional groups
   groups.sort((a, b) => a.order - b.order);
 
   // Strip internal sort field from public output
-  const cleanGroups = groups.map(({ order: _order, ...rest }) => rest);
+  const cleanGroups = groups.map(({ order: _order, deprecated: _dep, detailOnly: _det, ...rest }) => rest);
 
   return {
     ok: true,
@@ -271,6 +280,7 @@ export function normalizeQuotaSummary(payload, nowMs = Date.now(), { source = 'o
     fetchedAtMs: nowMs,
     description: typeof root.description === 'string' ? root.description.trim() : '',
     groups: cleanGroups,
+    ...(extraPoolGroups.length > 0 ? { extraPoolGroups } : {}),
   };
 }
 
@@ -294,11 +304,17 @@ export function normalizeStatusLineQuota(payload, nowMs = Date.now()) {
   for (const [bucketId, entry] of Object.entries(quotaMap)) {
     if (!entry || typeof entry !== 'object') continue;
     const idLower = String(bucketId || '').trim().toLowerCase();
-    if (!idLower || idLower.includes('argon')) continue;
+    if (!idLower) continue;
 
     let groupKey = '';
     let displayName = '';
-    if (idLower.includes('3p') || idLower.includes('claude') || idLower.includes('gpt')) {
+    if (idLower.includes('argon')) {
+      groupKey = 'argon';
+      displayName = 'Argon';
+    } else if (idLower.includes('carbon')) {
+      groupKey = 'carbon';
+      displayName = 'Carbon';
+    } else if (idLower.includes('3p') || idLower.includes('claude') || idLower.includes('gpt')) {
       groupKey = 'gpt_claude';
       displayName = 'Claude and GPT models';
     } else if (idLower.includes('gemini')) {
@@ -337,6 +353,210 @@ export function normalizeStatusLineQuota(payload, nowMs = Date.now()) {
     ...(typeof payload.plan_tier === 'string' && payload.plan_tier.trim()
       ? { planTier: payload.plan_tier.trim() }
       : {}),
+  };
+}
+
+const FOUR_POOL_DEFS = [
+  { key: 'gemini_standard', label: 'Gemini 标准池', shortLabel: 'Gemini', parentKey: 'gemini', upstreamKey: 'gemini' },
+  { key: 'gemini_argon', label: 'Gemini 4 Argon', shortLabel: 'Argon', parentKey: 'gemini', upstreamKey: 'argon' },
+  { key: 'gemini_carbon', label: 'Gemini 4 Carbon', shortLabel: 'Carbon', parentKey: 'gemini', upstreamKey: 'carbon' },
+  { key: 'gpt_claude', label: 'Claude & GPT', shortLabel: 'GPT&Claude', parentKey: 'gpt_claude', upstreamKey: 'gpt_claude' },
+];
+
+function computeGroupRunway(bucket5h, bucketWeekly, parentBurn, nowMs) {
+  const b5 = bucket5h && !bucket5h.disabled ? bucket5h : null;
+  const bw = bucketWeekly && !bucketWeekly.disabled ? bucketWeekly : null;
+  const activeBucket = b5 || bw;
+  const tokens1h = Math.max(0, Number(parentBurn?.tokens1h || 0));
+  const tokens5h = Math.max(0, Number(parentBurn?.tokens5h || 0));
+  const weighted1h = Math.max(0, Number(parentBurn?.weighted1h || tokens1h));
+  const weighted5h = Math.max(0, Number(parentBurn?.weighted5h || tokens5h));
+  const cost1hUsd = Number(parentBurn?.cost1hUsd || 0);
+  const calls1h = Math.max(0, Number(parentBurn?.calls1h || 0));
+
+  if (!activeBucket || activeBucket.remainingFraction === null || activeBucket.remainingFraction === undefined) {
+    return {
+      mode: 'unavailable',
+      estimatedRunwaySec: null,
+      burnTokensPerHour: tokens1h,
+      burnPctPerHour: null,
+      tokens1h,
+      tokens5h,
+      cost1hUsd,
+      calls1h,
+    };
+  }
+
+  const remFrac = clampFraction(activeBucket.remainingFraction);
+  const remPct = remFrac !== null ? remFrac * 100 : 0;
+  if (remPct <= 0.1) {
+    return {
+      mode: 'exhausted',
+      estimatedRunwaySec: 0,
+      burnTokensPerHour: tokens1h,
+      burnPctPerHour: null,
+      tokens1h,
+      tokens5h,
+      cost1hUsd,
+      calls1h,
+    };
+  }
+
+  if (weighted1h <= 0 || calls1h <= 0) {
+    return {
+      mode: 'idle',
+      estimatedRunwaySec: null,
+      burnTokensPerHour: 0,
+      burnPctPerHour: 0,
+      tokens1h: 0,
+      tokens5h,
+      cost1hUsd: 0,
+      calls1h: 0,
+    };
+  }
+
+  const usedPct = Math.max(0, 100 - remPct);
+  const resetMs = Number(activeBucket.resetTimeMs || 0);
+  const remainingUntilResetSec =
+    resetMs > nowMs ? Math.max(60, Math.round((resetMs - nowMs) / 1000)) : null;
+
+  let burnPctPerHour = null;
+  if (usedPct >= 2 && weighted5h > 0) {
+    const weightedPerPct = weighted5h / usedPct;
+    if (weightedPerPct > 0) {
+      burnPctPerHour = Number((weighted1h / weightedPerPct).toFixed(2));
+    }
+  } else if (usedPct >= 2 && b5 && remainingUntilResetSec !== null) {
+    const windowTotalSec = 5 * 3600;
+    const elapsedSec = Math.max(300, windowTotalSec - remainingUntilResetSec);
+    burnPctPerHour = Number(((usedPct / elapsedSec) * 3600).toFixed(2));
+  }
+
+  if (!burnPctPerHour || burnPctPerHour <= 0.05) {
+    return {
+      mode: 'low_burn',
+      estimatedRunwaySec: remainingUntilResetSec,
+      burnTokensPerHour: tokens1h,
+      burnPctPerHour: burnPctPerHour || 0,
+      tokens1h,
+      tokens5h,
+      cost1hUsd,
+      calls1h,
+    };
+  }
+
+  const estSec = Math.max(60, Math.round((remPct / burnPctPerHour) * 3600));
+  if (remainingUntilResetSec !== null && estSec >= remainingUntilResetSec) {
+    return {
+      mode: 'until_reset',
+      estimatedRunwaySec: remainingUntilResetSec,
+      rawEstimatedRunwaySec: estSec,
+      burnTokensPerHour: tokens1h,
+      burnPctPerHour,
+      tokens1h,
+      tokens5h,
+      cost1hUsd,
+      calls1h,
+    };
+  }
+
+  return {
+    mode: 'depleting',
+    estimatedRunwaySec: estSec,
+    burnTokensPerHour: tokens1h,
+    burnPctPerHour,
+    tokens1h,
+    tokens5h,
+    cost1hUsd,
+    calls1h,
+  };
+}
+
+/**
+ * Enrich a quota summary with:
+ * - per-group burn-rate & estimated remaining runway (`group.runway`)
+ * - 4-pool detailed breakdown (`detailedPools`) combining real upstream buckets
+ *   with local per-pool telemetry consumption (zero extra cloud requests).
+ */
+export function buildDetailedQuotaPools(quotaSummary, burnStats = null, nowMs = Date.now()) {
+  if (!quotaSummary || typeof quotaSummary !== 'object') {
+    return { groups: [], detailedPools: [] };
+  }
+  const baseGroups = Array.isArray(quotaSummary.groups) ? quotaSummary.groups : [];
+  const extraGroups = Array.isArray(quotaSummary.extraPoolGroups) ? quotaSummary.extraPoolGroups : [];
+  const allByKey = new Map();
+  for (const g of [...baseGroups, ...extraGroups]) {
+    if (g && g.key) allByKey.set(g.key, g);
+  }
+
+  const parentStats = burnStats?.parents || {};
+  const poolStats = burnStats?.pools || {};
+
+  const enrichedGroups = baseGroups.map((g) => {
+    const pBurn = parentStats[g.key] || null;
+    const runway = computeGroupRunway(g.fiveHour, g.weekly, pBurn, nowMs);
+    return {
+      ...g,
+      runway,
+    };
+  });
+
+  const enrichedByKey = new Map(enrichedGroups.map((g) => [g.key, g]));
+
+  const detailedPools = FOUR_POOL_DEFS.map((def) => {
+    const directUpstream = allByKey.get(def.upstreamKey) || null;
+    const parentGroup = enrichedByKey.get(def.parentKey) || allByKey.get(def.parentKey) || null;
+    const isIndependent = Boolean(
+      directUpstream &&
+        (def.upstreamKey === def.parentKey || directUpstream.fiveHour || directUpstream.weekly),
+    );
+    const effectiveGroup = isIndependent ? directUpstream : parentGroup;
+    const isSharedPool = !isIndependent && Boolean(parentGroup);
+    const pStats = poolStats[def.key] || {
+      tokens1h: 0,
+      tokens5h: 0,
+      tokens7d: 0,
+      weighted1h: 0,
+      weighted5h: 0,
+      cost1hUsd: 0,
+      cost5hUsd: 0,
+      cost7dUsd: 0,
+      calls1h: 0,
+      calls5h: 0,
+      calls7d: 0,
+    };
+    const parentBurn = parentStats[def.parentKey] || null;
+    const parentTokens5h = Math.max(0, Number(parentBurn?.tokens5h || 0));
+    const shareOfParent5hPct =
+      parentTokens5h > 0 ? Number(((pStats.tokens5h / parentTokens5h) * 100).toFixed(1)) : 0;
+    const runway = isIndependent && def.upstreamKey !== def.parentKey
+      ? computeGroupRunway(directUpstream?.fiveHour, directUpstream?.weekly, pStats, nowMs)
+      : parentGroup?.runway || computeGroupRunway(effectiveGroup?.fiveHour, effectiveGroup?.weekly, parentBurn, nowMs);
+
+    return {
+      key: def.key,
+      label: def.label,
+      shortLabel: def.shortLabel,
+      parentKey: def.parentKey,
+      isIndependent,
+      isSharedPool,
+      fiveHour: effectiveGroup?.fiveHour || null,
+      weekly: effectiveGroup?.weekly || null,
+      tokens1h: pStats.tokens1h,
+      tokens5h: pStats.tokens5h,
+      tokens7d: pStats.tokens7d,
+      cost5hUsd: Number((pStats.cost5hUsd || 0).toFixed(3)),
+      cost7dUsd: Number((pStats.cost7dUsd || 0).toFixed(3)),
+      calls5h: pStats.calls5h,
+      calls7d: pStats.calls7d,
+      shareOfParent5hPct,
+      runway,
+    };
+  });
+
+  return {
+    groups: enrichedGroups,
+    detailedPools,
   };
 }
 

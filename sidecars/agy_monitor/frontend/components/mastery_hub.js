@@ -1708,6 +1708,135 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
     }
   };
 
+  // Shell snapshot diff modal & safe rollback
+  const shellDiffModalEl = document.getElementById("shellDiffModal");
+  const shellDiffCmdMetaEl = document.getElementById("shellDiffCmdMeta");
+  const shellDiffFilesEl = document.getElementById("shellDiffFiles");
+  const shellDiffCodeEl = document.getElementById("shellDiffCode");
+  const shellDiffRollbackBtn = document.getElementById("shellDiffRollbackBtn");
+  const shellDiffCloseEls = shellDiffModalEl ? shellDiffModalEl.querySelectorAll("[data-shell-diff-close]") : [];
+  let activeDiffSnapshotId = "";
+  let rollbackBusy = false;
+
+  const closeShellDiffModal = () => {
+    if (shellDiffModalEl) shellDiffModalEl.hidden = true;
+    activeDiffSnapshotId = "";
+  };
+
+  if (shellDiffCloseEls.length > 0) {
+    shellDiffCloseEls.forEach((el) => {
+      el.addEventListener("click", closeShellDiffModal);
+      cleanups.push(() => el.removeEventListener("click", closeShellDiffModal));
+    });
+  }
+  if (shellDiffModalEl && typeof document !== "undefined") {
+    const onDiffEsc = (e) => {
+      if (e.key === "Escape" && !shellDiffModalEl.hidden) {
+        e.preventDefault();
+        closeShellDiffModal();
+      }
+    };
+    document.addEventListener("keydown", onDiffEsc);
+    cleanups.push(() => document.removeEventListener("keydown", onDiffEsc));
+  }
+
+  const executeRollbackSnapshot = async (snapshotId) => {
+    if (!snapshotId || rollbackBusy || typeof apiFetch !== "function") return;
+    rollbackBusy = true;
+    if (shellDiffRollbackBtn) {
+      shellDiffRollbackBtn.disabled = true;
+      shellDiffRollbackBtn.textContent = "正在撤回…";
+    }
+    try {
+      const res = await callJson(apiFetch, "/api/shell-snapshots/rollback", {
+        method: "POST",
+        body: JSON.stringify({ id: snapshotId }),
+      });
+      if (!res?.ok) throw new Error(res?.error || "回滚失败");
+      const backupSuffix = res.safetyBackupSha ? `（已留应急备份 ${res.safetyBackupSha}）` : "";
+      onToast?.(`${res.message || "已安全撤回修改"}${backupSuffix}`, "success");
+      closeShellDiffModal();
+      void pollMastery?.({ force: true });
+    } catch (err) {
+      onToast?.(err?.message || "安全撤回失败", "error");
+    } finally {
+      rollbackBusy = false;
+      if (shellDiffRollbackBtn) {
+        shellDiffRollbackBtn.disabled = false;
+        shellDiffRollbackBtn.textContent = "安全撤回这些改动";
+      }
+    }
+  };
+
+  const confirmAndRollbackSnapshot = async (snapshotId) => {
+    if (!snapshotId) return;
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      const ok = window.confirm("确认将该命令之后对工作区已跟踪文件的修改撤回到命令执行前？\n（撤回前会自动保留一份应急备份快照，不会删除未跟踪新文件）");
+      if (!ok) return;
+    }
+    await executeRollbackSnapshot(snapshotId);
+  };
+
+  if (shellDiffRollbackBtn) {
+    const onModalRollback = () => {
+      if (activeDiffSnapshotId) {
+        void confirmAndRollbackSnapshot(activeDiffSnapshotId);
+      }
+    };
+    shellDiffRollbackBtn.addEventListener("click", onModalRollback);
+    cleanups.push(() => shellDiffRollbackBtn.removeEventListener("click", onModalRollback));
+  }
+
+  const openShellDiffModal = async (snapshotId) => {
+    if (!snapshotId || !shellDiffModalEl || typeof apiFetch !== "function") return;
+    activeDiffSnapshotId = snapshotId;
+    shellDiffModalEl.hidden = false;
+    if (shellDiffCmdMetaEl) shellDiffCmdMetaEl.textContent = "正在计算文件差异…";
+    if (shellDiffFilesEl) shellDiffFilesEl.textContent = "";
+    if (shellDiffCodeEl) shellDiffCodeEl.textContent = "加载中…";
+    if (shellDiffRollbackBtn) shellDiffRollbackBtn.hidden = true;
+
+    try {
+      const res = await callJson(apiFetch, `/api/shell-snapshots/diff?id=${encodeURIComponent(snapshotId)}`);
+      if (!res?.ok) throw new Error(res?.error || "读取快照差异失败");
+      if (shellDiffCmdMetaEl) {
+        shellDiffCmdMetaEl.textContent = `[${res.snapshot?.snapshotSha || ""}] ${res.snapshot?.command || ""}`;
+      }
+      if (shellDiffFilesEl) {
+        shellDiffFilesEl.textContent = "";
+        const files = Array.isArray(res.files) ? res.files : [];
+        if (files.length === 0) {
+          const emptyChip = document.createElement("span");
+          emptyChip.className = "shell-diff-file-chip is-empty";
+          emptyChip.textContent = "工作区已跟踪文件与执行前完全一致";
+          shellDiffFilesEl.appendChild(emptyChip);
+        } else {
+          files.forEach((f) => {
+            const chip = document.createElement("span");
+            chip.className = "shell-diff-file-chip is-mono";
+            chip.textContent = `${f.path} (+${f.add} -${f.del})`;
+            shellDiffFilesEl.appendChild(chip);
+          });
+        }
+        const untracked = Array.isArray(res.newUntrackedFiles) ? res.newUntrackedFiles : [];
+        if (untracked.length > 0) {
+          const uChip = document.createElement("span");
+          uChip.className = "shell-diff-file-chip is-untracked";
+          uChip.textContent = `新增未跟踪文件 ${untracked.length} 个（撤回时默认保留防误删）`;
+          shellDiffFilesEl.appendChild(uChip);
+        }
+      }
+      if (shellDiffCodeEl) {
+        shellDiffCodeEl.textContent = res.diff ? res.diff : "（无已跟踪文本差异）";
+      }
+      if (shellDiffRollbackBtn) {
+        shellDiffRollbackBtn.hidden = !(Array.isArray(res.files) && res.files.length > 0);
+      }
+    } catch (err) {
+      if (shellDiffCodeEl) shellDiffCodeEl.textContent = err?.message || "无法读取快照差异";
+    }
+  };
+
   const revokeObjectUrlSafe = (url) => {
     if (!url || !createdObjectUrls.has(url)) return;
     createdObjectUrls.delete(url);
@@ -2235,10 +2364,16 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
     const lastStep = steps[steps.length - 1];
     let totalTextLen = 0;
     let totalItemCount = 0;
+    let snapSigCount = 0;
     for (let i = 0; i < steps.length; i += 1) {
       const st = steps[i];
       if (typeof st?.text === "string") totalTextLen += st.text.length;
-      if (Array.isArray(st?.items)) totalItemCount += st.items.length;
+      if (Array.isArray(st?.items)) {
+        totalItemCount += st.items.length;
+        for (let k = 0; k < st.items.length; k += 1) {
+          if (st.items[k]?.snapshotId) snapSigCount += st.items[k].snapshotRolledBack ? 2 : 1;
+        }
+      }
     }
     const timelineSig = [
       timelineKey,
@@ -2255,6 +2390,7 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
       steps.length,
       totalTextLen,
       totalItemCount,
+      snapSigCount,
       lastStep?.type || "",
       lastStep?.id || "",
       lastStep?.statusTag || "",
@@ -2479,6 +2615,37 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
               diff.appendChild(del);
             }
             row.appendChild(diff);
+          }
+
+          if (item.kind === "cmd" && item.snapshotId) {
+            const snapActions = document.createElement("span");
+            snapActions.className = "mad-snap-actions";
+
+            const diffBtn = document.createElement("button");
+            diffBtn.type = "button";
+            diffBtn.className = "mad-snap-btn";
+            diffBtn.textContent = "对比";
+            diffBtn.title = `查看执行该命令前快照 [${item.snapshotSha || ""}] 与当前工作区的文件差异`;
+            diffBtn.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void openShellDiffModal(item.snapshotId);
+            });
+
+            const rbBtn = document.createElement("button");
+            rbBtn.type = "button";
+            rbBtn.className = `mad-snap-btn is-rollback${item.snapshotRolledBack ? " is-done" : ""}`;
+            rbBtn.textContent = item.snapshotRolledBack ? "已撤回" : "撤回";
+            rbBtn.title = "撤回该命令造成的工作区文件修改（撤回前会自动再留一份应急备份）";
+            rbBtn.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void confirmAndRollbackSnapshot(item.snapshotId);
+            });
+
+            snapActions.appendChild(diffBtn);
+            snapActions.appendChild(rbBtn);
+            row.appendChild(snapActions);
           }
 
           list.appendChild(row);

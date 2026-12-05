@@ -799,6 +799,7 @@ export function mountMonitorApp() {
           ),
         });
         mountedExtensions.forEach((ext) => ext?.onSnapshot?.(data));
+        renderBurnAlertBanner(data.activeAlerts);
         state.snapshot = data;
         state.etag = String(data.etag || "");
         // Keep Follow Latest unpinned across polls unless user explicitly locked a conversation
@@ -969,6 +970,64 @@ export function mountMonitorApp() {
     },
     onToast: showToast,
   });
+
+  // Global top burn-anomaly alert banner (visible across all tabs)
+  const burnAlertBannerEl = document.getElementById("burnAlertBanner");
+  const burnAlertTitleEl = document.getElementById("burnAlertTitle");
+  const burnAlertMsgEl = document.getElementById("burnAlertMsg");
+  const burnAlertJumpBtn = document.getElementById("burnAlertJumpBtn");
+  const burnAlertDismissBtn = document.getElementById("burnAlertDismissBtn");
+  let currentBurnAlert = null;
+
+  function renderBurnAlertBanner(alerts) {
+    if (!burnAlertBannerEl) return;
+    const list = Array.isArray(alerts) ? alerts : [];
+    const top = list[0] || null;
+    currentBurnAlert = top;
+    if (!top) {
+      burnAlertBannerEl.hidden = true;
+      return;
+    }
+    burnAlertBannerEl.classList.toggle("is-critical", top.severity === "critical");
+    if (burnAlertTitleEl) {
+      const extra = list.length > 1 ? ` (+${list.length - 1})` : "";
+      burnAlertTitleEl.textContent = `${top.title || "异常烧额预警"}${extra}`;
+    }
+    if (burnAlertMsgEl) {
+      burnAlertMsgEl.textContent = top.message || "";
+    }
+    if (burnAlertJumpBtn) {
+      burnAlertJumpBtn.hidden = !top.convId;
+    }
+    burnAlertBannerEl.hidden = false;
+  }
+
+  if (burnAlertJumpBtn) {
+    burnAlertJumpBtn.addEventListener("click", () => {
+      const cid = currentBurnAlert?.convId;
+      if (!cid) return;
+      state.followLatest = false;
+      state.lockedConvId = cid;
+      subnav.setActiveTab("general");
+      void pollTelemetry({ force: true });
+    });
+  }
+  if (burnAlertDismissBtn) {
+    burnAlertDismissBtn.addEventListener("click", async () => {
+      const id = currentBurnAlert?.id || "";
+      if (burnAlertBannerEl) burnAlertBannerEl.hidden = true;
+      currentBurnAlert = null;
+      try {
+        await apiFetch("/api/alerts/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        });
+      } catch {
+        // Ignore dismiss network error
+      }
+    });
+  }
 
   components.otherHub = createOtherHub({
     apiFetch,

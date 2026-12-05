@@ -136,6 +136,19 @@
           </div>
         </nav>
 
+        <!-- 全局异常烧额 / 空转实时预警横幅（跨所有分页可见） -->
+        <div class="burn-alert-banner" id="burnAlertBanner" role="alert" aria-live="assertive" hidden>
+          <span class="burn-alert-dot" aria-hidden="true"></span>
+          <div class="burn-alert-copy">
+            <strong class="burn-alert-title" id="burnAlertTitle">异常烧额预警</strong>
+            <span class="burn-alert-msg" id="burnAlertMsg"></span>
+          </div>
+          <div class="burn-alert-actions">
+            <button class="burn-alert-btn is-primary" id="burnAlertJumpBtn" type="button" hidden>查看会话</button>
+            <button class="burn-alert-dismiss" id="burnAlertDismissBtn" type="button" aria-label="忽略此预警">✕</button>
+          </div>
+        </div>
+
         <!-- 通用面板主体 -->
         <div class="monitor-tab-panel" id="panelGeneral" data-subnav-panel="general">
           <div class="dashboard-top-grid">
@@ -203,8 +216,31 @@
                 <div class="pie-legend" id="pieLegend"></div>
               </div>
               <div class="ctx-remaining-foot" id="ctxRemainingFoot">
-                <span data-i18n="pie.remainingFoot">剩余可用窗口</span>
-                <span class="ctx-remaining-val" id="ctxRemainingVal">512,000 tok</span>
+                <div class="ctx-remaining-left">
+                  <span data-i18n="pie.remainingFoot">剩余可用窗口</span>
+                  <span class="ctx-remaining-val" id="ctxRemainingVal">512,000 tok</span>
+                </div>
+                <button
+                  class="ctx-hotspots-toggle-btn"
+                  id="ctxHotspotsToggleBtn"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="ctxHotspotsDrawer"
+                  title="查看当前会话最占上下文空间的 Top 5 轮次或工具输出"
+                >
+                  <span data-i18n="pie.hotspotsBtn">占用 Top 5</span>
+                  <span class="ctx-hotspots-chev" aria-hidden="true">▾</span>
+                </button>
+              </div>
+              <div class="ctx-hotspots-drawer" id="ctxHotspotsDrawer" hidden>
+                <div class="ctx-hotspots-head">
+                  <span class="ctx-hotspots-title" data-i18n="pie.hotspotsTitle">最占空间 Top 5</span>
+                  <div class="ctx-hotspots-head-actions">
+                    <button class="ctx-hotspots-compact-btn" id="ctxHotspotsCompactBtn" type="button" title="复制 /compact 压缩上下文命令">复制 /compact</button>
+                    <button class="ctx-hotspots-close-btn" id="ctxHotspotsCloseBtn" type="button" aria-label="收起">✕</button>
+                  </div>
+                </div>
+                <div class="ctx-hotspots-list" id="ctxHotspotsList"></div>
               </div>
             </section>
 
@@ -243,6 +279,18 @@
                           </svg>
                           <span data-i18n="usage.heatmapBtn">热力图</span>
                         </button>
+                        <button
+                          class="token-requests-btn token-export-btn"
+                          id="tokenExportBtn"
+                          type="button"
+                          title="导出当前筛选范围内的账单用量表格 (CSV)"
+                          data-i18n-title="usage.exportTitle"
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                          </svg>
+                          <span data-i18n="usage.exportBtn">导出表格</span>
+                        </button>
                       </div>
                       <div class="token-total-meta">
                         <span class="token-total-count" id="tokenTotalCount">0</span>
@@ -268,7 +316,27 @@
             </section>
             <div class="quota-footer-bar" id="quotaFooterBar">
               <div class="quota-cards-strip" id="quotaCardsStrip" aria-label="官方配额余量" data-i18n-aria="quota.ariaLabel"></div>
-              <span class="quota-minimal-source" id="quotaMinimalSource" data-i18n="quota.minimalSourceLocal">本机官方</span>
+              <div class="quota-footer-right">
+                <button
+                  class="quota-pools-toggle-btn"
+                  id="quotaPoolsToggleBtn"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="quotaPoolsPopover"
+                  title="展开查看细分四池配额、近 5h 消耗与预计可用时长"
+                >
+                  <span data-i18n="quota.fourPoolsBtn">四池</span>
+                  <span class="quota-pools-chev" aria-hidden="true">▾</span>
+                </button>
+                <span class="quota-minimal-source" id="quotaMinimalSource" data-i18n="quota.minimalSourceLocal">本机官方</span>
+              </div>
+              <div class="quota-pools-popover" id="quotaPoolsPopover" role="dialog" aria-label="细分四池配额与烧速详情" hidden>
+                <div class="quota-pools-pop-head">
+                  <span class="quota-pools-pop-title" data-i18n="quota.fourPoolsTitle">四池配额与可用时长</span>
+                  <button class="quota-pools-pop-close" id="quotaPoolsCloseBtn" type="button" aria-label="关闭">✕</button>
+                </div>
+                <div class="quota-pools-grid" id="quotaPoolsGrid"></div>
+              </div>
             </div>
           </div>
 
@@ -1512,6 +1580,101 @@
               data-i18n-aria="other.slCmdAria"
             />
           </section>
+
+          <!-- 选项四：异常烧额预警 & 手机端离桌推送 -->
+          <section class="other-card other-notify-card" id="otherNotifyCard" aria-label="烧额预警与手机推送">
+            <div class="other-card-head">
+              <div class="other-card-title-group">
+                <span class="other-card-title" data-i18n="other.notifyTitle">烧额预警与手机推送</span>
+                <span class="other-card-sub" data-i18n="other.notifySub">异常狂烧多端弹窗，离桌时任务完成/待确认推到手机</span>
+              </div>
+              <div class="other-card-controls">
+                <span class="other-status-pill is-muted" id="otherNotifyBadge">预警开启</span>
+                <label class="other-switch">
+                  <input type="checkbox" id="otherBurnAlertToggle" checked aria-label="启用异常烧额多端预警" />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="other-notify-body">
+              <div class="other-notify-checks">
+                <label class="other-mini-check">
+                  <input type="checkbox" id="otherDesktopNotifyCheck" checked />
+                  <span>桌面通知</span>
+                </label>
+                <label class="other-mini-check">
+                  <input type="checkbox" id="otherPetBubbleAlertCheck" checked />
+                  <span>桌宠气泡</span>
+                </label>
+                <label class="other-mini-check">
+                  <input type="checkbox" id="otherWebhookEnabledCheck" />
+                  <span>开启手机推送</span>
+                </label>
+              </div>
+
+              <div class="other-notify-webhook-panel" id="otherWebhookConfigPanel" hidden>
+                <div class="other-notify-row">
+                  <select class="other-notify-select" id="otherWebhookChannelSelect" aria-label="推送平台">
+                    <option value="feishu">飞书机器人</option>
+                    <option value="wecom">企业微信</option>
+                    <option value="dingtalk">钉钉机器人</option>
+                    <option value="bark">Bark (iOS)</option>
+                    <option value="custom">自定义 Webhook</option>
+                  </select>
+                  <input
+                    class="other-notify-input"
+                    id="otherWebhookUrlInput"
+                    type="url"
+                    placeholder="填写 Webhook 推送地址 (https://...)"
+                    aria-label="Webhook 推送地址"
+                  />
+                </div>
+                <div class="other-notify-row">
+                  <input
+                    class="other-notify-input"
+                    id="otherWebhookSecretInput"
+                    type="password"
+                    autocomplete="off"
+                    placeholder="可选：签名密钥（飞书/钉钉加签，留空保持不变）"
+                    aria-label="签名密钥"
+                  />
+                </div>
+                <div class="other-notify-checks">
+                  <label class="other-mini-check">
+                    <input type="checkbox" id="otherNotifyEventDone" checked />
+                    <span>任务完成</span>
+                  </label>
+                  <label class="other-mini-check">
+                    <input type="checkbox" id="otherNotifyEventApproval" checked />
+                    <span>等待确认</span>
+                  </label>
+                  <label class="other-mini-check">
+                    <input type="checkbox" id="otherNotifyEventBurn" checked />
+                    <span>异常烧额</span>
+                  </label>
+                </div>
+                <div class="other-sl-actions">
+                  <button class="theme-pill-btn is-primary" id="otherNotifySaveBtn" type="button">保存推送配置</button>
+                  <button class="theme-pill-btn" id="otherNotifyTestBtn" type="button">发送测试</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 选项五：已装插件安全 & 首轮开销体检 -->
+          <section class="other-card other-plugin-audit-card" id="otherPluginAuditCard" aria-label="已装插件一键体检">
+            <div class="other-card-head">
+              <div class="other-card-title-group">
+                <span class="other-card-title" data-i18n="other.pluginAuditTitle">已装插件安全与开销体检</span>
+                <span class="other-card-sub" data-i18n="other.pluginAuditSub">一键查清其他插件权限风险与首轮额度占用</span>
+              </div>
+              <span class="other-status-pill is-muted" id="otherPluginAuditBadge">未体检</span>
+            </div>
+            <div class="other-sl-actions">
+              <button class="theme-pill-btn is-primary" id="otherPluginAuditBtn" type="button" data-i18n="other.pluginAuditBtn">立即体检</button>
+            </div>
+          </section>
           </div>
 
           <!-- 全局默认提示词 / Rules 预设注入 -->
@@ -1965,6 +2128,35 @@
                 </div>
               </div>
 
+              <div class="boost-row" role="listitem" data-boost-row="shellSnapshot">
+                <div class="boost-row-text">
+                  <div class="boost-row-badges">
+                    <span class="boost-row-title">命令快照回滚</span>
+                    <span class="boost-risk-tag is-safe">全档可用</span>
+                  </div>
+                  <span class="boost-row-desc">改写命令前留快照，掌握页可对比撤回</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="shellSnapshot"
+                    aria-label="查看「命令改文件一键回滚」介绍"
+                    title="移入预览，点击查看已留存快照与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleShellSnapshot"
+                      data-boost-toggle="shellSnapshot"
+                      aria-checked="false"
+                      aria-label="启用命令改文件快照回滚"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
               <div class="boost-row is-antiban-locked" role="listitem" data-boost-row="chatUxBoost">
                 <div class="boost-row-text">
                   <div class="boost-row-badges">
@@ -2134,6 +2326,18 @@
           </div>
           <div class="req-modal-head-actions">
             <button
+              class="token-requests-btn req-export-btn"
+              id="reqModalExportBtn"
+              type="button"
+              title="将当前筛选范围的请求记录导出为 CSV 表格"
+              data-i18n-title="usage.exportTitle"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span data-i18n="usage.exportBtn">导出表格</span>
+            </button>
+            <button
               class="req-icon-btn"
               id="reqModalRefreshBtn"
               type="button"
@@ -2169,6 +2373,7 @@
               <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-req-status="all" data-i18n="usage.reqStatusAll">全部</button>
               <button class="filter-tab" type="button" role="tab" aria-selected="false" data-req-status="ok" data-i18n="usage.reqStatusOk">成功</button>
               <button class="filter-tab" type="button" role="tab" aria-selected="false" data-req-status="error" data-i18n="usage.reqStatusError">异常</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-req-status="cache_drop" data-i18n="usage.reqStatusCacheDrop">缓存失效</button>
             </div>
             <select class="req-model-select" id="reqModelFilter" aria-label="按模型筛选">
               <option value="" data-i18n="usage.reqAllModels">全部模型</option>
@@ -2958,6 +3163,61 @@
         <div class="modal-footer antiban-confirm-footer">
           <button class="acc-cancel-btn" id="uninstallConfirmCancelBtn" type="button" data-uninstall-confirm-close data-i18n="other.uninstallConfirmCancel">取消</button>
           <button class="antiban-confirm-danger-btn" id="uninstallConfirmOkBtn" type="button" data-i18n="other.uninstallConfirmOk">确认修复并卸载</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：已装插件安全与首轮开销体检 -->
+    <div class="modal-overlay plugin-audit-overlay" id="pluginAuditModal" hidden role="dialog" aria-modal="true" aria-labelledby="pluginAuditModalTitle">
+      <div class="modal-backdrop" data-plugin-audit-close></div>
+      <div class="modal-dialog plugin-audit-dialog">
+        <div class="modal-header">
+          <div class="plugin-audit-head-group">
+            <h3 class="modal-title" id="pluginAuditModalTitle">已装插件安全与开销体检</h3>
+            <span class="plugin-audit-sub" id="pluginAuditScannedAt"></span>
+          </div>
+          <div class="req-modal-head-actions">
+            <button class="req-icon-btn" id="pluginAuditRescanBtn" type="button" title="重新扫描" aria-label="重新扫描">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.3 8a5.3 5.3 0 1 1-1.45-3.65M13.3 2.8v2.7h-2.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <button class="modal-close-btn" type="button" data-plugin-audit-close aria-label="关闭">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="modal-body plugin-audit-body">
+          <div class="plugin-audit-summary" id="pluginAuditSummary"></div>
+          <div class="plugin-audit-list" id="pluginAuditList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：命令快照 Diff 对比与一键回滚 -->
+    <div class="modal-overlay shell-diff-overlay" id="shellDiffModal" hidden role="dialog" aria-modal="true" aria-labelledby="shellDiffModalTitle">
+      <div class="modal-backdrop" data-shell-diff-close></div>
+      <div class="modal-dialog shell-diff-dialog">
+        <div class="modal-header">
+          <div class="plugin-audit-head-group">
+            <h3 class="modal-title" id="shellDiffModalTitle">命令执行前后变更对比</h3>
+            <span class="plugin-audit-sub is-mono" id="shellDiffCmdMeta"></span>
+          </div>
+          <button class="modal-close-btn" type="button" data-shell-diff-close aria-label="关闭">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body shell-diff-body">
+          <div class="shell-diff-files" id="shellDiffFiles"></div>
+          <pre class="shell-diff-code is-mono" id="shellDiffCode"></pre>
+        </div>
+        <div class="modal-footer">
+          <button class="acc-cancel-btn" type="button" data-shell-diff-close>关闭</button>
+          <button class="antiban-confirm-danger-btn" id="shellDiffRollbackBtn" type="button" hidden>安全撤回这些改动</button>
         </div>
       </div>
     </div>

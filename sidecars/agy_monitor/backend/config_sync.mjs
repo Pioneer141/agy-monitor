@@ -373,6 +373,44 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
       ],
     }),
   }),
+  Object.freeze({
+    hookKey: 'agy-shell-snapshot',
+    boostKey: 'shellSnapshot',
+    template: Object.freeze({
+      enabled: false,
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/shell_snapshot_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+    }),
+  }),
+  Object.freeze({
+    hookKey: 'agy-output-slim',
+    boostKey: 'contextOpt',
+    template: Object.freeze({
+      enabled: true,
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/output_slim_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+    }),
+  }),
 ]);
 
 const MASTERY_HOOK_KEY = 'agy-mastery-self-summary';
