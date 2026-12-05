@@ -125,7 +125,14 @@ export function syncPluginToConfig({
         const srcDoc = JSON.parse(fs.readFileSync(fromPath, 'utf8'));
         const prevDoc = JSON.parse(fs.readFileSync(toPath, 'utf8'));
         let preserved = false;
-        for (const hk of ['agy-danger-guard', 'agy-session-handoff', 'agy-mastery-self-summary']) {
+        for (const hk of [
+          'agy-danger-guard',
+          'agy-session-handoff',
+          'agy-ttft-upload-compress',
+          'agy-sandbox-memory',
+          'agy-nested-rules',
+          'agy-mastery-self-summary',
+        ]) {
           if (srcDoc?.[hk] && typeof prevDoc?.[hk]?.enabled === 'boolean') {
             srcDoc[hk].enabled = prevDoc[hk].enabled;
             preserved = true;

@@ -23,6 +23,7 @@ import {
   normalizeComposerTweaks,
   resolveActiveComposerStyleId,
 } from './composer_styles.mjs';
+import { getEmbeddedAmbientEngineSource } from './ambient_effects.mjs';
 
 const _require = createRequire(import.meta.url);
 const __hudDirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,7 +48,7 @@ function loadRawFs() {
 
 const { fs, fsp } = loadRawFs();
 
-export const NATIVE_HUD_VERSION = '2.5.0';
+export const NATIVE_HUD_VERSION = '2.6.2';
 export const NATIVE_HUD_HEARTBEAT_TTL_MS = 14_000;
 export const HOST_WALLPAPER_STYLE_ID = 'agy-monitor-cdp-theme';
 export const HOST_COMPOSER_STYLE_ID = 'agy-monitor-composer-style';
@@ -2623,7 +2624,7 @@ export function buildNativeHudRendererScript() {
   } catch (e) {}
   try {
     var staleNodes = document.querySelectorAll(
-      '#' + HOST_ID + ', #' + PORTAL_ID + ', #' + OVERVIEW_ID + ', #' + LEGACY_HUD_ID + ', #' + LEGACY_STYLE_ID + ', #' + LEGACY_POP_ID + ', #' + LEGACY_GUIDE_ID
+      '#' + HOST_ID + ', #' + PORTAL_ID + ', #' + OVERVIEW_ID + ', #' + LEGACY_HUD_ID + ', #' + LEGACY_STYLE_ID + ', #' + LEGACY_POP_ID + ', #' + LEGACY_GUIDE_ID + ', #agy-monitor-ambient-stage, #agy-monitor-ambient-composer, #agy-monitor-ambient-pill'
     );
     for (var si = 0; si < staleNodes.length; si++) {
       var sn = staleNodes[si];
@@ -4346,6 +4347,9 @@ export function buildNativeHudRendererScript() {
                 an.id !== 'agy-monitor-native-hud' &&
                 an.id !== 'agy-monitor-native-hud-portal' &&
                 an.id !== 'agy-monitor-overview-card' &&
+                an.id !== 'agy-monitor-ambient-stage' &&
+                an.id !== 'agy-monitor-ambient-composer' &&
+                an.id !== 'agy-monitor-ambient-pill' &&
                 !(an.getAttribute && an.getAttribute('data-agy-project-ago') === '1')
               ) {
                 needComposerAux = true;
@@ -4373,7 +4377,7 @@ export function buildNativeHudRendererScript() {
 
   var themeObs = null;
   if (typeof MutationObserver === 'function' && document.documentElement) {
-    themeObs = new MutationObserver(function () { syncTheme(); applyComposerStyle(); });
+    themeObs = new MutationObserver(function () { syncTheme(); applyComposerStyle(); syncAmbientEffect(); });
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
   }
 
@@ -4389,6 +4393,7 @@ export function buildNativeHudRendererScript() {
       lastRoutePath = curPath;
       ensureDocked();
       applyComposerStyle();
+      syncAmbientEffect();
       render();
       renderProjectLastActive();
       return;
@@ -4580,7 +4585,7 @@ export function buildNativeHudRendererScript() {
     if (el === document.body || el === document.documentElement || el === card || el === wrap) return true;
     if (card && el.contains && el.contains(card)) return true;
     if (el.id === 'antigravity.agentSidePanelInputBox' || el.getAttribute('contenteditable') === 'true') return true;
-    if (el.closest && el.closest('[role="navigation"], [data-agy-management-page], #agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-overview-card, [role="tooltip"]')) {
+    if (el.closest && el.closest('[role="navigation"], [data-agy-management-page], #agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-overview-card, #agy-monitor-ambient-stage, #agy-monitor-ambient-composer, #agy-monitor-ambient-pill, [role="tooltip"]')) {
       return true;
     }
     if (el.getAttribute('data-agy-composer-queued') === '1') return true;
@@ -4608,6 +4613,9 @@ export function buildNativeHudRendererScript() {
         wrap = card.closest ? card.closest('.surface-composer') : null;
         if (wrap && wrap !== card) {
           wrap.setAttribute('data-agy-composer-wrap', '1');
+        }
+        if (ambientCtrl && typeof ambientCtrl.syncGeometry === 'function') {
+          ambientCtrl.syncGeometry();
         }
       }
       var queuedNodes = document.querySelectorAll(
@@ -4940,6 +4948,49 @@ export function buildNativeHudRendererScript() {
     } catch (e) {}
   }
 
+  var __agyAmbientFactory = (function () {
+${getEmbeddedAmbientEngineSource()}
+    return { createAmbientController: createAmbientController };
+  })();
+
+  var ambientCtrl = null;
+  try {
+    ambientCtrl = __agyAmbientFactory.createAmbientController({
+      mode: 'host',
+      showCornerPill: true,
+      getComposerElement: function () {
+        return (
+          (observedFooter && observedFooter.closest && observedFooter.closest('.surface-composer-card')) ||
+          document.querySelector('[data-agy-composer-card="1"], .surface-composer-card') ||
+          (observedFooter && observedFooter.parentElement) ||
+          null
+        );
+      }
+    });
+  } catch (e) {}
+
+  function syncAmbientEffect() {
+    if (state.disposed || !ambientCtrl) return;
+    try {
+      var d = state.data || {};
+      var upd = {
+        liteMode: Boolean(d.liteMode),
+        running: d.agentState === 'running',
+        isLight: host.getAttribute('data-theme') === 'light',
+        lang: d.hostLanguage === 'en' ? 'en' : 'zh-CN'
+      };
+      if (typeof d.ambientEffect === 'string') upd.ambientEffect = d.ambientEffect;
+      if (typeof d.ambientIntensity === 'number') upd.ambientIntensity = d.ambientIntensity;
+      if (typeof d.ambientInteractive === 'boolean') upd.ambientInteractive = d.ambientInteractive;
+      if (typeof d.ambientScopeConsole === 'boolean') upd.ambientScopeConsole = d.ambientScopeConsole;
+      if (typeof d.ambientScopeHostWindow === 'boolean') upd.ambientScopeHostWindow = d.ambientScopeHostWindow;
+      if (typeof d.ambientScopeComposer === 'boolean') upd.ambientScopeComposer = d.ambientScopeComposer;
+      else if (typeof d.ambientComposerDecor === 'boolean') upd.ambientScopeComposer = d.ambientComposerDecor;
+      if (typeof d.ambientScopeFullscreen === 'boolean') upd.ambientScopeFullscreen = d.ambientScopeFullscreen;
+      ambientCtrl.update(upd);
+    } catch (e) {}
+  }
+
   function disposeSelf() {
     if (state.disposed) return;
     state.disposed = true;
@@ -4965,6 +5016,7 @@ export function buildNativeHudRendererScript() {
     window.removeEventListener('resize', onResize);
     cleanupProjectAgoBadges();
     clearComposerStyle();
+    try { if (ambientCtrl) ambientCtrl.dispose(); } catch (e) {}
     if (host.parentNode) host.parentNode.removeChild(host);
     if (portalHost.parentNode) portalHost.parentNode.removeChild(portalHost);
     if (overviewHost.parentNode) overviewHost.parentNode.removeChild(overviewHost);
@@ -4993,6 +5045,18 @@ export function buildNativeHudRendererScript() {
       if ((!nextData.projectLastActive || typeof nextData.projectLastActive !== 'object') && prevProjMap) {
         nextData = Object.assign({}, nextData, { projectLastActive: prevProjMap });
       }
+      if (nextData.ambientEffect === undefined && state.data && typeof state.data.ambientEffect === 'string') {
+        nextData = Object.assign({}, nextData, {
+          ambientEffect: state.data.ambientEffect,
+          ambientIntensity: state.data.ambientIntensity,
+          ambientInteractive: state.data.ambientInteractive,
+          ambientComposerDecor: state.data.ambientComposerDecor,
+          ambientScopeConsole: state.data.ambientScopeConsole,
+          ambientScopeHostWindow: state.data.ambientScopeHostWindow,
+          ambientScopeComposer: state.data.ambientScopeComposer,
+          ambientScopeFullscreen: state.data.ambientScopeFullscreen,
+        });
+      }
       state.data = nextData;
       var inc = nextData.display;
       if (inc && typeof inc === 'object' && !state.dirtyDisplayPatch) {
@@ -5013,6 +5077,7 @@ export function buildNativeHudRendererScript() {
     var docked = ensureDocked();
     var ovDocked = ensureOverviewDocked();
     applyComposerStyle();
+    syncAmbientEffect();
     applyPendingComposerDraft();
     if (docked || ovDocked) render();
     renderProjectLastActive();
@@ -5643,6 +5708,8 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   let lastStatusWriteAt = 0;
   let syncInFlight = false;
   let syncQueued = false;
+  let lastValidThemes = {};
+  let lastValidPrefs = {};
 
   function buildPayload() {
     if (!isPluginInstalled()) {
@@ -5667,8 +5734,16 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         },
       };
     }
-    const themes = readJsonSafe(THEMES_FILE, {}) || {};
-    const prefs = readJsonSafe(USER_PREFS_FILE, {}) || {};
+    const rawThemes = readJsonSafe(THEMES_FILE, null);
+    if (rawThemes && typeof rawThemes === 'object' && Object.keys(rawThemes).length > 0) {
+      lastValidThemes = rawThemes;
+    }
+    const themes = lastValidThemes;
+    const rawPrefs = readJsonSafe(USER_PREFS_FILE, null);
+    if (rawPrefs && typeof rawPrefs === 'object' && Object.keys(rawPrefs).length > 0) {
+      lastValidPrefs = rawPrefs;
+    }
+    const prefs = lastValidPrefs;
     if (isHostInjectBlockedByAntiBan(prefs)) {
       return {
         installed: true,
@@ -5733,6 +5808,29 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
       const composerCss = getComposerCssText();
       const composerDraft = readFreshComposerDraft();
       const chatUxBoost = Boolean(prefs?.boost?.chatUxBoost === true);
+      const rawAmbEff = typeof themes.ambientEffect === 'string' ? themes.ambientEffect.trim().toLowerCase() : 'none';
+      const ambientEffect = ['none', 'frost', 'sakura', 'rain', 'firefly', 'maple', 'meteor', 'matrix'].includes(rawAmbEff)
+        ? rawAmbEff
+        : 'none';
+      const ambientIntensity = Number.isFinite(Number(themes.ambientIntensity))
+        ? Math.max(25, Math.min(150, Math.round(Number(themes.ambientIntensity))))
+        : 100;
+      const ambientScopeConsole =
+        typeof themes.ambientScopeConsole === 'boolean'
+          ? themes.ambientScopeConsole
+          : themes.ambientSidebarSync !== false;
+      const ambientScopeHostWindow = themes.ambientScopeHostWindow !== false;
+      const ambientScopeComposer =
+        typeof themes.ambientScopeComposer === 'boolean'
+          ? themes.ambientScopeComposer
+          : themes.ambientComposerDecor !== false;
+      const ambientScopeFullscreen =
+        typeof themes.ambientScopeFullscreen === 'boolean'
+          ? themes.ambientScopeFullscreen
+          : Boolean(ambientScopeConsole && ambientScopeHostWindow && ambientScopeComposer);
+      const ambientComposerDecor = ambientScopeFullscreen ? true : ambientScopeComposer;
+      const ambientInteractive = themes.ambientInteractive !== false;
+      const hostLanguage = prefs.language === 'en' ? 'en' : 'zh-CN';
       payload = {
         activeConvId: telemetry.activeConvId || '',
         percent: Number(telemetry.percent) || 0,
@@ -5760,6 +5858,15 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         composerStyle,
         ...(typeof composerCss === 'string' ? { composerCss } : {}),
         ...(composerDraft ? { composerDraft } : {}),
+        ambientEffect,
+        ambientIntensity,
+        ambientComposerDecor,
+        ambientInteractive,
+        ambientScopeConsole: ambientScopeFullscreen ? true : ambientScopeConsole,
+        ambientScopeHostWindow: ambientScopeFullscreen ? true : ambientScopeHostWindow,
+        ambientScopeComposer: ambientScopeFullscreen ? true : ambientScopeComposer,
+        ambientScopeFullscreen,
+        hostLanguage,
         liteMode,
         display,
       };
@@ -5841,7 +5948,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
           if (!wantNative) {
             if (wcHudMounted.get(wc) || forceStatus) {
               await wc.executeJavaScript(
-                '(() => { try { if (window.__agyMonitorNativeHud && typeof window.__agyMonitorNativeHud.dispose === "function") { window.__agyMonitorNativeHud.dispose(); } var nodes = document.querySelectorAll("#agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-overview-card, #agy-monitor-composer-style, #agy-monitor-cdp-hud, #agy-monitor-cdp-hud-style, #agy-monitor-cdp-hud-popover, #agy-monitor-cdp-hud-guide"); for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n && typeof n.__agyDispose === "function") { try { n.__agyDispose(); } catch {} } if (n && n.parentNode) n.parentNode.removeChild(n); } try { delete window.__agyMonitorNativeHud; } catch {} } catch {} })()',
+                '(() => { try { if (window.__agyMonitorNativeHud && typeof window.__agyMonitorNativeHud.dispose === "function") { window.__agyMonitorNativeHud.dispose(); } var nodes = document.querySelectorAll("#agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-overview-card, #agy-monitor-composer-style, #agy-monitor-ambient-stage, #agy-monitor-ambient-composer, #agy-monitor-ambient-pill, #agy-monitor-cdp-hud, #agy-monitor-cdp-hud-style, #agy-monitor-cdp-hud-popover, #agy-monitor-cdp-hud-guide"); for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n && typeof n.__agyDispose === "function") { try { n.__agyDispose(); } catch {} } if (n && n.parentNode) n.parentNode.removeChild(n); } try { delete window.__agyMonitorNativeHud; } catch {} } catch {} })()',
                 false,
               ).catch(() => {});
               wcHudMounted.delete(wc);

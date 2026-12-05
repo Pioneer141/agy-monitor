@@ -22,6 +22,7 @@ import {
   buildHostI18nRestoreExpr,
   HOST_I18N_VERSION,
 } from './host_i18n.mjs';
+import { normalizeAmbientConfig } from './ambient_effects.mjs';
 import {
   createWslCdpLocalProxy,
   detectWindowsHostEnv,
@@ -510,6 +511,8 @@ function buildNormalizedHudPayload(
     ...(themeVisual?.composerDraft && typeof themeVisual.composerDraft === 'object'
       ? { composerDraft: themeVisual.composerDraft }
       : {}),
+    ...normalizeAmbientConfig(themeVisual),
+    hostLanguage: themeVisual?.hostLanguage === 'en' ? 'en' : 'zh-CN',
     liteMode: Boolean(themeVisual?.liteMode),
     display: disp,
   };
@@ -621,7 +624,7 @@ function buildRemoveHudExpr() {
     if (el && el.parentNode) el.parentNode.removeChild(el);
     var st = document.getElementById(${JSON.stringify(HUD_STYLE_ID)});
     if (st && st.parentNode) st.parentNode.removeChild(st);
-    var nativeNodes = document.querySelectorAll('#agy-monitor-native-hud, #agy-monitor-native-hud-portal');
+    var nativeNodes = document.querySelectorAll('#agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-ambient-stage, #agy-monitor-ambient-composer, #agy-monitor-ambient-pill');
     for (var ni = 0; ni < nativeNodes.length; ni++) {
       var nn = nativeNodes[ni];
       if (!nn) continue;
@@ -1313,6 +1316,8 @@ export function createCdpThemeBridge(
         customStyles: latestThemes?.customComposerStyles,
       }),
       ...(freshComposerDraft ? { composerDraft: freshComposerDraft } : {}),
+      ...normalizeAmbientConfig(latestThemes),
+      hostLanguage: latestHostLanguage === 'en' ? 'en' : 'zh-CN',
       liteMode: latestLiteMode,
     };
 

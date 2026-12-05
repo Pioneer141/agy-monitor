@@ -1,8 +1,16 @@
 /**
  * Theme studio: palettes with custom naming/save/delete, 6 live CSS color tokens,
  * 5 built-in anime wallpapers + raster upload/delete, frosted-glass sliders,
- * language switcher, and honest host boundary status.
+ * ambient interactive effects gallery, language switcher, and honest host boundary status.
  */
+
+import {
+  AMBIENT_ACTIVE_IDS,
+  AMBIENT_EFFECT_PRESETS,
+  createAmbientController,
+  normalizeAmbientConfig,
+  renderAmbientPreviewCanvas,
+} from "./ambient_engine.js";
 
 const BUILTIN_PALETTES = [
   {
@@ -648,6 +656,19 @@ export function createThemeStudio({
   const composerTweakPaddingVal = document.getElementById("composerTweakPaddingVal");
   const composerTweakShadow = document.getElementById("composerTweakShadow");
   const composerTweakShadowVal = document.getElementById("composerTweakShadowVal");
+  const workspaceAmbientStage = document.getElementById("workspaceAmbientStage");
+  const ambientEffectGrid = document.getElementById("ambientEffectGrid");
+  const ambientEffectActiveBadge = document.getElementById("ambientEffectActiveBadge");
+  const ambientEffectHint = document.getElementById("ambientEffectHint");
+  const ambientRandomBtn = document.getElementById("ambientRandomBtn");
+  const ambientClearBtn = document.getElementById("ambientClearBtn");
+  const ambientIntensityInput = document.getElementById("ambientIntensityInput");
+  const ambientIntensityVal = document.getElementById("ambientIntensityVal");
+  const ambientScopeConsoleCb = document.getElementById("ambientScopeConsoleCb");
+  const ambientScopeHostWindowCb = document.getElementById("ambientScopeHostWindowCb");
+  const ambientScopeComposerCb = document.getElementById("ambientScopeComposerCb");
+  const ambientScopeFullscreenCb = document.getElementById("ambientScopeFullscreenCb");
+  const ambientInteractiveBtn = document.getElementById("ambientInteractiveBtn");
   const languageSectionEl = document.querySelector(".theme-language-section");
   const languageSelector = document.getElementById("languageSelector");
   const hostThemeSyncBadge = document.getElementById("hostThemeSyncBadge");
@@ -722,6 +743,16 @@ export function createThemeStudio({
     composerStyle: "default",
     composerTweaks: { radius: null, borderWidth: null, blur: null, padding: null, shadow: null },
     customComposerStyles: [],
+    ambientEffect: "none",
+    ambientIntensity: 100,
+    ambientComposerDecor: true,
+    ambientInteractive: true,
+    ambientSidebarSync: true,
+    ambientScopeConsole: true,
+    ambientScopeHostWindow: true,
+    ambientScopeComposer: true,
+    ambientScopeFullscreen: true,
+    liteMode: false,
     // Read-only host bridge state: no host config is ever written.
     hostThemeSynced: false,
     hostIsLight: null,
@@ -1156,7 +1187,176 @@ export function createThemeStudio({
     uiStyle: state.uiStyle === "classic" ? "classic" : "minimal",
     composerStyle: isKnownComposerStyleId(state.composerStyle) ? state.composerStyle : "default",
     composerTweaks: { ...state.composerTweaks },
+    ambientEffect: state.ambientEffect,
+    ambientIntensity: state.ambientIntensity,
+    ambientComposerDecor: Boolean(state.ambientScopeComposer),
+    ambientInteractive: Boolean(state.ambientInteractive),
+    ambientSidebarSync: Boolean(state.ambientScopeConsole),
+    ambientScopeConsole: Boolean(state.ambientScopeConsole),
+    ambientScopeHostWindow: Boolean(state.ambientScopeHostWindow),
+    ambientScopeComposer: Boolean(state.ambientScopeComposer),
+    ambientScopeFullscreen: Boolean(state.ambientScopeFullscreen),
   });
+
+  const ambientStageCtrl = workspaceAmbientStage
+    ? createAmbientController({ mode: "sidecar", container: workspaceAmbientStage })
+    : null;
+
+  const getAmbientEffectLabel = (effectId) => {
+    const preset = AMBIENT_EFFECT_PRESETS.find((p) => p.id === effectId) || AMBIENT_EFFECT_PRESETS[0];
+    return tr(`theme.ambient.effect.${preset.id}`, preset.zh, preset.en);
+  };
+
+  const getAmbientEffectTag = (effectId) => {
+    const map = {
+      none: ["零开销默认", "Zero Overhead"],
+      frost: ["厚积雪 · 冰霜角", "Snow Cap · Frost"],
+      sakura: ["落樱枝 · 旋风拂", "Branch · Swirl"],
+      rain: ["溅水花 · 滑水珠", "Splashes · Drops"],
+      firefly: ["森藤草 · 伴光标", "Vines · Curious"],
+      maple: ["搭秋叶 · 风掀飞", "Leaves · Gusts"],
+      meteor: ["极光环 · 召流星", "Aurora · Meteors"],
+      matrix: ["扫描线 · HUD框", "Scan · HUD Frame"],
+    };
+    const pair = map[effectId] || map.none;
+    return tr(`theme.ambient.tag.${effectId}`, pair[0], pair[1]);
+  };
+
+  const syncAmbientStage = (canvasIsLight) => {
+    if (!ambientStageCtrl) return;
+    ambientStageCtrl.update({
+      ambientEffect: state.ambientEffect,
+      ambientIntensity: state.ambientIntensity,
+      ambientInteractive: state.ambientInteractive,
+      ambientScopeConsole: state.ambientScopeConsole,
+      ambientScopeHostWindow: state.ambientScopeHostWindow,
+      ambientScopeComposer: state.ambientScopeComposer,
+      ambientScopeFullscreen: state.ambientScopeFullscreen,
+      liteMode: Boolean(state.liteMode || document.body?.classList?.contains("lite-mode")),
+      isLight: Boolean(canvasIsLight),
+      lang: currentLang,
+    });
+  };
+
+  const syncAmbientControlsUi = () => {
+    const active = state.ambientEffect || "none";
+    if (ambientEffectActiveBadge) {
+      ambientEffectActiveBadge.textContent = getAmbientEffectLabel(active);
+    }
+    if (ambientEffectHint) {
+      ambientEffectHint.textContent = state.antiBanMode
+        ? tr(
+            "theme.ambient.subAntiBan",
+            "默认关闭零开销（当前防封档位仅控制台生效，开启会增加少量合成占用）",
+            "Off by default (Console-only under Anti-Ban tier; enabling adds mild compositing load)"
+          )
+        : tr(
+            "theme.ambient.sub",
+            "默认关闭零开销；开启后会增加少量 GPU/CPU 合成占用，按需游玩",
+            "Off by default (zero overhead); enabling adds mild GPU/CPU compositing load"
+          );
+    }
+    if (ambientClearBtn) {
+      ambientClearBtn.disabled = active === "none";
+    }
+    if (ambientIntensityInput) {
+      ambientIntensityInput.value = String(state.ambientIntensity);
+    }
+    if (ambientIntensityVal) {
+      ambientIntensityVal.textContent = `${state.ambientIntensity}%`;
+    }
+    if (ambientScopeConsoleCb) ambientScopeConsoleCb.checked = Boolean(state.ambientScopeConsole);
+    if (ambientScopeHostWindowCb) ambientScopeHostWindowCb.checked = Boolean(state.ambientScopeHostWindow);
+    if (ambientScopeComposerCb) ambientScopeComposerCb.checked = Boolean(state.ambientScopeComposer);
+    if (ambientScopeFullscreenCb) ambientScopeFullscreenCb.checked = Boolean(state.ambientScopeFullscreen);
+    if (ambientInteractiveBtn) {
+      ambientInteractiveBtn.classList.toggle("is-toggled", Boolean(state.ambientInteractive));
+      ambientInteractiveBtn.setAttribute("aria-pressed", String(Boolean(state.ambientInteractive)));
+    }
+  };
+
+  let ambientCardsBuiltLang = "";
+
+  const selectAmbientEffect = (effectId) => {
+    const norm = normalizeAmbientConfig({ ambientEffect: effectId }).ambientEffect;
+    if (state.ambientEffect === norm) return;
+    mutationSeq += 1;
+    state.ambientEffect = norm;
+    renderAmbientEffectCards();
+    syncAmbientControlsUi();
+    applyTheme();
+    if (norm !== "none" && ambientStageCtrl) {
+      ambientStageCtrl.pulse("send");
+    }
+    void persistTheme({ silent: true });
+  };
+
+  const renderAmbientEffectCards = (forceRebuild = false) => {
+    syncAmbientControlsUi();
+    if (!ambientEffectGrid) return;
+    const active = state.ambientEffect || "none";
+    const existingCards = ambientEffectGrid.querySelectorAll(".ambient-effect-card");
+    // Avoid tearing down & re-rasterizing all 8 preview canvases on simple selection/poll updates
+    if (!forceRebuild && existingCards.length === AMBIENT_EFFECT_PRESETS.length && ambientCardsBuiltLang === currentLang) {
+      existingCards.forEach((card) => {
+        const isCurrent = card.getAttribute("data-ambient-effect") === active;
+        card.classList.toggle("is-active", isCurrent);
+        card.setAttribute("aria-checked", String(isCurrent));
+      });
+      return;
+    }
+    ambientEffectGrid.textContent = "";
+    ambientCardsBuiltLang = currentLang;
+    const isLight = Boolean(document.documentElement?.classList?.contains("is-light-canvas"));
+
+    AMBIENT_EFFECT_PRESETS.forEach((preset) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ambient-effect-card";
+      btn.setAttribute("data-ambient-effect", preset.id);
+      btn.setAttribute("role", "radio");
+      const isCurrent = preset.id === active;
+      btn.classList.toggle("is-active", isCurrent);
+      btn.setAttribute("aria-checked", String(isCurrent));
+      btn.title = currentLang === "en" ? preset.descEn : preset.descZh;
+
+      const stage = document.createElement("div");
+      stage.className = "ambient-preview-stage";
+      const cvs = document.createElement("canvas");
+      cvs.className = "ambient-preview-canvas";
+      cvs.width = 180;
+      cvs.height = 74;
+      stage.appendChild(cvs);
+
+      const meta = document.createElement("div");
+      meta.className = "ambient-card-meta";
+      const titleRow = document.createElement("div");
+      titleRow.className = "ambient-card-title-row";
+      const icon = document.createElement("span");
+      icon.className = "ambient-card-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = preset.icon;
+      const nameEl = document.createElement("span");
+      nameEl.className = "ambient-card-name";
+      nameEl.textContent = getAmbientEffectLabel(preset.id);
+      titleRow.appendChild(icon);
+      titleRow.appendChild(nameEl);
+
+      const tagEl = document.createElement("span");
+      tagEl.className = "ambient-card-tag";
+      tagEl.textContent = getAmbientEffectTag(preset.id);
+      meta.appendChild(titleRow);
+      meta.appendChild(tagEl);
+
+      btn.appendChild(stage);
+      btn.appendChild(meta);
+
+      renderAmbientPreviewCanvas(cvs, preset.id, { time: 1.2, isLight, width: 180, height: 74 });
+
+      btn.addEventListener("click", () => selectAmbientEffect(preset.id));
+      ambientEffectGrid.appendChild(btn);
+    });
+  };
 
   const renderBackdropCompanion = () => {
     const bd = state.backdropStatus || {};
@@ -1752,6 +1952,7 @@ export function createThemeStudio({
       }
     }
 
+    syncAmbientStage(canvasIsLight);
     onThemeApplied?.(buildPayload());
   };
 
@@ -1877,6 +2078,41 @@ export function createThemeStudio({
     } else if (themeState.composerStyle === undefined || !isKnownComposerStyleId(state.composerStyle)) {
       state.composerStyle = "default";
     }
+    const ambientNorm = normalizeAmbientConfig({
+      ambientEffect: themeState.ambientEffect !== undefined ? themeState.ambientEffect : state.ambientEffect,
+      ambientIntensity: themeState.ambientIntensity !== undefined ? themeState.ambientIntensity : state.ambientIntensity,
+      ambientInteractive:
+        themeState.ambientInteractive !== undefined ? themeState.ambientInteractive : state.ambientInteractive,
+      ambientScopeConsole:
+        themeState.ambientScopeConsole !== undefined
+          ? themeState.ambientScopeConsole
+          : themeState.ambientSidebarSync !== undefined
+            ? themeState.ambientSidebarSync
+            : state.ambientScopeConsole,
+      ambientScopeHostWindow:
+        themeState.ambientScopeHostWindow !== undefined
+          ? themeState.ambientScopeHostWindow
+          : state.ambientScopeHostWindow,
+      ambientScopeComposer:
+        themeState.ambientScopeComposer !== undefined
+          ? themeState.ambientScopeComposer
+          : themeState.ambientComposerDecor !== undefined
+            ? themeState.ambientComposerDecor
+            : state.ambientScopeComposer,
+      ambientScopeFullscreen:
+        themeState.ambientScopeFullscreen !== undefined
+          ? themeState.ambientScopeFullscreen
+          : undefined,
+    });
+    state.ambientEffect = ambientNorm.ambientEffect;
+    state.ambientIntensity = ambientNorm.ambientIntensity;
+    state.ambientInteractive = ambientNorm.ambientInteractive;
+    state.ambientScopeConsole = ambientNorm.ambientScopeConsole;
+    state.ambientScopeHostWindow = ambientNorm.ambientScopeHostWindow;
+    state.ambientScopeComposer = ambientNorm.ambientScopeComposer;
+    state.ambientScopeFullscreen = ambientNorm.ambientScopeFullscreen;
+    state.ambientComposerDecor = ambientNorm.ambientScopeComposer;
+    state.ambientSidebarSync = ambientNorm.ambientScopeConsole;
     if (Array.isArray(themeState.customWallpapers)) {
       state.customWallpapers = themeState.customWallpapers.filter((w) => w && w.id);
     }
@@ -1945,6 +2181,7 @@ export function createThemeStudio({
         syncSlidersAndFitUi();
         renderWallpaperThumbs();
         renderComposerStyleCards();
+        renderAmbientEffectCards();
         applyTheme();
       } else if (saveAsNewPaletteName && res.themeState?.palettes) {
         mergePalettesFromServer(res.themeState.palettes);
@@ -3033,6 +3270,92 @@ export function createThemeStudio({
   renderComposerStyleCards();
   syncComposerTweaksUi();
 
+  // Ambient effects controls
+  if (ambientRandomBtn) {
+    const onAmbientRandom = () => {
+      const candidates = AMBIENT_ACTIVE_IDS.filter((id) => id !== state.ambientEffect);
+      const pick = candidates[Math.floor(Math.random() * candidates.length)] || AMBIENT_ACTIVE_IDS[0];
+      selectAmbientEffect(pick);
+    };
+    ambientRandomBtn.addEventListener("click", onAmbientRandom);
+    cleanups.push(() => ambientRandomBtn.removeEventListener("click", onAmbientRandom));
+  }
+  if (ambientClearBtn) {
+    const onAmbientClear = () => selectAmbientEffect("none");
+    ambientClearBtn.addEventListener("click", onAmbientClear);
+    cleanups.push(() => ambientClearBtn.removeEventListener("click", onAmbientClear));
+  }
+  if (ambientIntensityInput) {
+    const applyInt = (commitNow) => {
+      const nextInt = normalizeAmbientConfig({ ambientIntensity: Number(ambientIntensityInput.value) }).ambientIntensity;
+      if (state.ambientIntensity === nextInt && !commitNow) return;
+      mutationSeq += 1;
+      state.ambientIntensity = nextInt;
+      syncAmbientControlsUi();
+      applyTheme();
+      if (commitNow) {
+        void persistTheme({ silent: true });
+      } else {
+        schedulePersistTheme();
+      }
+    };
+    const onIntInput = () => applyInt(false);
+    const onIntChange = () => applyInt(true);
+    ambientIntensityInput.addEventListener("input", onIntInput);
+    ambientIntensityInput.addEventListener("change", onIntChange);
+    cleanups.push(() => {
+      ambientIntensityInput.removeEventListener("input", onIntInput);
+      ambientIntensityInput.removeEventListener("change", onIntChange);
+    });
+  }
+  const commitAmbientScopes = (patch) => {
+    mutationSeq += 1;
+    if (patch.ambientScopeFullscreen === true) {
+      state.ambientScopeConsole = true;
+      state.ambientScopeHostWindow = true;
+      state.ambientScopeComposer = true;
+      state.ambientScopeFullscreen = true;
+    } else if (patch.ambientScopeFullscreen === false) {
+      state.ambientScopeFullscreen = false;
+    } else {
+      if (typeof patch.ambientScopeConsole === "boolean") state.ambientScopeConsole = patch.ambientScopeConsole;
+      if (typeof patch.ambientScopeHostWindow === "boolean") state.ambientScopeHostWindow = patch.ambientScopeHostWindow;
+      if (typeof patch.ambientScopeComposer === "boolean") state.ambientScopeComposer = patch.ambientScopeComposer;
+      state.ambientScopeFullscreen = Boolean(
+        state.ambientScopeConsole && state.ambientScopeHostWindow && state.ambientScopeComposer
+      );
+    }
+    state.ambientSidebarSync = state.ambientScopeConsole;
+    state.ambientComposerDecor = state.ambientScopeComposer;
+    syncAmbientControlsUi();
+    applyTheme();
+    void persistTheme({ silent: true });
+  };
+
+  const bindScopeCheckbox = (cb, key) => {
+    if (!cb) return;
+    const onChange = () => commitAmbientScopes({ [key]: Boolean(cb.checked) });
+    cb.addEventListener("change", onChange);
+    cleanups.push(() => cb.removeEventListener("change", onChange));
+  };
+  bindScopeCheckbox(ambientScopeConsoleCb, "ambientScopeConsole");
+  bindScopeCheckbox(ambientScopeHostWindowCb, "ambientScopeHostWindow");
+  bindScopeCheckbox(ambientScopeComposerCb, "ambientScopeComposer");
+  bindScopeCheckbox(ambientScopeFullscreenCb, "ambientScopeFullscreen");
+
+  if (ambientInteractiveBtn) {
+    const onInteractiveClick = () => {
+      mutationSeq += 1;
+      state.ambientInteractive = !state.ambientInteractive;
+      syncAmbientControlsUi();
+      applyTheme();
+      void persistTheme({ silent: true });
+    };
+    ambientInteractiveBtn.addEventListener("click", onInteractiveClick);
+    cleanups.push(() => ambientInteractiveBtn.removeEventListener("click", onInteractiveClick));
+  }
+  renderAmbientEffectCards(true);
+
   // Language selector (controls Antigravity host UI via CDP; AGY Console stays fixed in zh-CN)
   if (languageSelector) {
     languageSelector.querySelectorAll("[data-lang]").forEach((btn) => {
@@ -3099,6 +3422,9 @@ export function createThemeStudio({
       } else if (typeof prefs?.antiBanMode === "boolean") {
         state.antiBanMode = prefs.antiBanMode;
       }
+      if (typeof prefs?.liteMode === "boolean") {
+        state.liteMode = prefs.liteMode;
+      }
       if (prefs?.language) {
         syncLanguageButtons(prefs.language);
       }
@@ -3112,12 +3438,17 @@ export function createThemeStudio({
         syncSlidersAndFitUi();
         renderWallpaperThumbs();
         renderComposerStyleCards();
+        renderAmbientEffectCards();
         applyTheme();
+      } else {
+        syncAmbientControlsUi();
+        syncAmbientStage(Boolean(document.documentElement?.classList?.contains("is-light-canvas")));
       }
       renderBackdropCompanion();
     },
     setAntiBanMode(enabled) {
       state.antiBanMode = Boolean(enabled);
+      syncAmbientControlsUi();
       renderBackdropCompanion();
     },
     refreshBackdropStatus,
@@ -3141,6 +3472,7 @@ export function createThemeStudio({
       renderWallpaperThumbs();
       renderComposerStyleCards();
       syncComposerTweaksUi();
+      renderAmbientEffectCards();
       applyTheme();
       renderBackdropCompanion();
     },
@@ -3151,6 +3483,7 @@ export function createThemeStudio({
       renderWallpaperThumbs();
       renderComposerStyleCards();
       syncComposerTweaksUi();
+      renderAmbientEffectCards();
       applyTheme();
     },
     syncFullscreenFallback() {
@@ -3166,11 +3499,13 @@ export function createThemeStudio({
       renderWallpaperThumbs();
       renderComposerStyleCards();
       syncComposerTweaksUi();
+      renderAmbientEffectCards();
       applyTheme();
       renderBackdropCompanion();
     },
     destroy() {
       destroyed = true;
+      ambientStageCtrl?.dispose?.();
       clearTimeout(saveTimer);
       clearTimeout(dragClassTimer);
       clearTimeout(statusTimer);

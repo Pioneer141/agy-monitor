@@ -2,6 +2,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const COMPONENT_EXPORTS = [
+  [
+    'ambient_engine.js',
+    [
+      'AMBIENT_EFFECT_PRESETS',
+      'AMBIENT_EFFECT_IDS',
+      'AMBIENT_ACTIVE_IDS',
+      'normalizeAmbientEffectId',
+      'normalizeAmbientConfig',
+      'drawComposerAmbientDecor',
+      'createAmbientController',
+      'renderAmbientPreviewCanvas',
+    ],
+  ],
   ['context_pie.js', 'createContextPie'],
   ['token_usage.js', 'createTokenUsage'],
   ['quota_cards.js', 'createQuotaCards'],
@@ -70,11 +83,18 @@ export async function buildFrontendBundle(frontendDir) {
     `  __mods.i18n = (function () {\n${stripTopLevelExports(i18nSrc)}\n    return { ${I18N_EXPORTS.join(', ')} };\n  })();`,
   ];
 
-  COMPONENT_EXPORTS.forEach(([file, exportName], idx) => {
+  COMPONENT_EXPORTS.forEach(([file, exportSpec], idx) => {
     const key = file.replace(/\.js$/, '');
-    const body = stripTopLevelExports(componentSources[idx]);
+    const rawSrc = componentSources[idx];
+    const body = stripTopLevelExports(
+      String(rawSrc || '').replace(
+        /^import\s+\{([\s\S]*?)\}\s+from\s+["']\.\/([a-zA-Z0-9_-]+)\.js["'];?\r?\n?/gm,
+        (_, names, modKey) => `const {${names}} = __mods[${JSON.stringify(modKey)}];\n`,
+      ),
+    );
+    const returnList = Array.isArray(exportSpec) ? exportSpec.join(', ') : exportSpec;
     chunks.push(
-      `  __mods[${JSON.stringify(key)}] = (function () {\n${body}\n    return { ${exportName} };\n  })();`,
+      `  __mods[${JSON.stringify(key)}] = (function () {\n${body}\n    return { ${returnList} };\n  })();`,
     );
   });
 

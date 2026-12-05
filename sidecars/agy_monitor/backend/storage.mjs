@@ -14,6 +14,7 @@ import {
   normalizeCustomComposerStyles,
   resolveActiveComposerStyleId,
 } from './composer_styles.mjs';
+import { normalizeAmbientConfig } from './ambient_effects.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
@@ -283,6 +284,15 @@ function defaultThemesState() {
     composerStyle: 'default',
     composerTweaks: defaultComposerTweaks(),
     customComposerStyles: [],
+    ambientEffect: 'none',
+    ambientIntensity: 100,
+    ambientComposerDecor: true,
+    ambientInteractive: true,
+    ambientSidebarSync: true,
+    ambientScopeConsole: true,
+    ambientScopeHostWindow: true,
+    ambientScopeComposer: true,
+    ambientScopeFullscreen: true,
   };
 }
 
@@ -861,6 +871,7 @@ export function createStorage(paths) {
     const customComposerStyles = normalizeCustomComposerStyles(safeRaw.customComposerStyles);
     const composerTweaks = normalizeComposerTweaks(safeRaw.composerTweaks);
     const composerStyle = resolveActiveComposerStyleId(safeRaw.composerStyle, customComposerStyles);
+    const ambient = normalizeAmbientConfig(safeRaw);
 
     return {
       version: 1,
@@ -890,12 +901,14 @@ export function createStorage(paths) {
       composerStyle,
       composerTweaks,
       customComposerStyles,
+      ...ambient,
     };
   }
 
   function serializeThemesForDisk(state) {
     const customComposerStyles = normalizeCustomComposerStyles(state.customComposerStyles);
     const composerTweaks = normalizeComposerTweaks(state.composerTweaks);
+    const ambient = normalizeAmbientConfig(state);
     return {
       version: 1,
       activePaletteId: state.activePaletteId,
@@ -924,6 +937,7 @@ export function createStorage(paths) {
       composerStyle: resolveActiveComposerStyleId(state.composerStyle, customComposerStyles),
       composerTweaks,
       customComposerStyles,
+      ...ambient,
     };
   }
 

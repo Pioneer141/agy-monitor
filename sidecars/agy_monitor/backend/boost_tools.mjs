@@ -2081,6 +2081,578 @@ export async function runOptimizeMedia({
   };
 }
 
+const UPLOAD_INPLACE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const UPLOAD_INPLACE_VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv']);
+const UPLOAD_INPLACE_AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac']);
+
+export function classifyUploadedMediaFile(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (UPLOAD_INPLACE_IMAGE_EXTS.has(ext)) return { kind: 'image', ext };
+  if (UPLOAD_INPLACE_VIDEO_EXTS.has(ext)) return { kind: 'video', ext };
+  if (UPLOAD_INPLACE_AUDIO_EXTS.has(ext)) return { kind: 'audio', ext };
+  return null;
+}
+
+async function readFileHeadBytes(filePath, maxBytes = 65536) {
+  let fh = null;
+  try {
+    fh = await fs.open(filePath, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
+async function replaceFileInPlaceSafe(targetPath, sourceTmpPath) {
+  const dir = path.dirname(targetPath);
+  const base = path.basename(targetPath);
+  const stagePath = path.join(
+    dir,
+    `.${base}.agy_ttft_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
+  try {
+    await fs.copyFile(sourceTmpPath, stagePath);
+    let replaced = false;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        await fs.rename(stagePath, targetPath);
+        replaced = true;
+        break;
+      } catch (err) {
+        if (attempt === 4 || (err?.code !== 'EPERM' && err?.code !== 'EBUSY' && err?.code !== 'EACCES')) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
+      }
+    }
+    if (!replaced) {
+      await fs.copyFile(stagePath, targetPath);
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await fs.rm(stagePath, { force: true }).catch(() => {});
+  }
+}
+
+function extMatchesImageHeader(ext, header) {
+  if (!header) return false;
+  if (ext === '.png') return header.ext === 'png';
+  if (ext === '.jpg' || ext === '.jpeg') return header.ext === 'jpg';
+  if (ext === '.webp') return header.ext === 'webp';
+  return false;
+}
+
+async function transcodeSameFormatImage({ inputPath, outPath, ext, maxEdge, quality, ffmpegBin, timeoutMs }) {
+  const verifySameImage = async (engine) => {
+    const st = await fs.stat(outPath).catch(() => null);
+    if (!st || !st.isFile() || st.size <= 32) {
+      await fs.rm(outPath, { force: true }).catch(() => {});
+      return null;
+    }
+    const head = await readFileHeadBytes(outPath, 65536);
+    const hdr = inspectRasterImageHeader(head);
+    if (!extMatchesImageHeader(ext, hdr)) {
+      await fs.rm(outPath, { force: true }).catch(() => {});
+      return null;
+    }
+    return { outPath, size: st.size, engine, width: hdr.width, height: hdr.height };
+  };
+
+  const scaleVf = `scale='min(${maxEdge},iw)':'min(${maxEdge},ih)':force_original_aspect_ratio=decrease`;
+
+  if (ext === '.png') {
+    // Engine 1: ffmpeg palette-quantized PNG (dramatic 70-88% shrinkage on UI screenshots, 100% standard PNG)
+    const palVf = `${scaleVf},split[s0][s1];[s0]palettegen=max_colors=256:reserve_transparent=1:stats_mode=single[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3`;
+    const rPal = await execFilePromise(
+      ffmpegBin,
+      ['-y', '-loglevel', 'error', '-i', inputPath, '-frames:v', '1', '-vf', palVf, '-compression_level', '9', outPath],
+      { timeoutMs },
+    );
+    if (rPal.ok) {
+      const hit = await verifySameImage('ffmpeg-png-pal');
+      if (hit) return hit;
+    }
+    const rPng = await execFilePromise(
+      ffmpegBin,
+      ['-y', '-loglevel', 'error', '-i', inputPath, '-frames:v', '1', '-vf', scaleVf, '-compression_level', '9', outPath],
+      { timeoutMs },
+    );
+    if (rPng.ok) {
+      const hit = await verifySameImage('ffmpeg-png');
+      if (hit) return hit;
+    }
+    // Engine 2: Python + Pillow palette PNG
+    const pyPng = [
+      'import sys',
+      'from PIL import Image',
+      'src, dst, max_edge = sys.argv[1], sys.argv[2], int(sys.argv[3])',
+      'im = Image.open(src)',
+      'im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)',
+      'has_alpha = "A" in im.getbands()',
+      'if has_alpha:',
+      '  im = im.convert("RGBA").quantize(colors=256, method=Image.Quantize.FASTOCTREE if hasattr(Image, "Quantize") else 2)',
+      'else:',
+      '  im = im.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT if hasattr(Image, "Quantize") else 0)',
+      'im.save(dst, "PNG", optimize=True, compress_level=9)',
+    ].join('\n');
+    for (const pyCmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      const rPy = await execFilePromise(pyCmd, ['-c', pyPng, inputPath, outPath, String(maxEdge)], { timeoutMs });
+      if (rPy.ok) {
+        const hit = await verifySameImage('pillow-png');
+        if (hit) return hit;
+      }
+    }
+    // Engine 3: OS native PNG downscale (zero external dependencies)
+    if (process.platform === 'win32') {
+      const psPng = `
+param($src, $dst, $maxEdge)
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile($src)
+try {
+  $w = $img.Width; $h = $img.Height; $nw = $w; $nh = $h
+  if ($w -gt $maxEdge -or $h -gt $maxEdge) {
+    if ($w -ge $h) { $nw = $maxEdge; $nh = [Math]::Max(1, [int][Math]::Round($h * $maxEdge / $w)) }
+    else { $nh = $maxEdge; $nw = [Math]::Max(1, [int][Math]::Round($w * $maxEdge / $h)) }
+  }
+  $bmp = New-Object System.Drawing.Bitmap($nw, $nh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g.Clear([System.Drawing.Color]::Transparent)
+      $g.DrawImage($img, 0, 0, $nw, $nh)
+    } finally { $g.Dispose() }
+    $bmp.Save($dst, [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bmp.Dispose() }
+} finally { $img.Dispose() }
+`;
+      const rPs = await execFilePromise(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', `& { ${psPng} }`, inputPath, outPath, String(maxEdge)],
+        { timeoutMs },
+      );
+      if (rPs.ok) {
+        const hit = await verifySameImage('win-dotnet-png');
+        if (hit) return hit;
+      }
+    } else if (process.platform === 'darwin') {
+      const rSips = await execFilePromise('/usr/bin/sips', ['-Z', String(maxEdge), '-s', 'format', 'png', inputPath, '--out', outPath], { timeoutMs });
+      if (rSips.ok) {
+        const hit = await verifySameImage('macos-sips-png');
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  if (ext === '.jpg' || ext === '.jpeg') {
+    const qScale = Math.max(2, Math.min(31, Math.round(31 - (quality / 100) * 29)));
+    const rFf = await execFilePromise(
+      ffmpegBin,
+      ['-y', '-loglevel', 'error', '-i', inputPath, '-frames:v', '1', '-vf', scaleVf, '-q:v', String(qScale), outPath],
+      { timeoutMs },
+    );
+    if (rFf.ok) {
+      const hit = await verifySameImage('ffmpeg-jpeg');
+      if (hit) return hit;
+    }
+    const pyJpg = [
+      'import sys',
+      'from PIL import Image',
+      'src, dst, max_edge, q = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])',
+      'im = Image.open(src)',
+      'im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)',
+      'im.convert("RGB").save(dst, "JPEG", quality=q, optimize=True)',
+    ].join('\n');
+    for (const pyCmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      const rPy = await execFilePromise(pyCmd, ['-c', pyJpg, inputPath, outPath, String(maxEdge), String(quality)], { timeoutMs });
+      if (rPy.ok) {
+        const hit = await verifySameImage('pillow-jpeg');
+        if (hit) return hit;
+      }
+    }
+    if (process.platform === 'win32') {
+      const psJpg = `
+param($src, $dst, $maxEdge, $qual)
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile($src)
+try {
+  $w = $img.Width; $h = $img.Height; $nw = $w; $nh = $h
+  if ($w -gt $maxEdge -or $h -gt $maxEdge) {
+    if ($w -ge $h) { $nw = $maxEdge; $nh = [Math]::Max(1, [int][Math]::Round($h * $maxEdge / $w)) }
+    else { $nh = $maxEdge; $nw = [Math]::Max(1, [int][Math]::Round($w * $maxEdge / $h)) }
+  }
+  $bmp = New-Object System.Drawing.Bitmap($nw, $nh)
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g.Clear([System.Drawing.Color]::White)
+      $g.DrawImage($img, 0, 0, $nw, $nh)
+    } finally { $g.Dispose() }
+    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$qual)
+    $bmp.Save($dst, $codec, $ep)
+  } finally { $bmp.Dispose() }
+} finally { $img.Dispose() }
+`;
+      const rPs = await execFilePromise(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', `& { ${psJpg} }`, inputPath, outPath, String(maxEdge), String(quality)],
+        { timeoutMs },
+      );
+      if (rPs.ok) {
+        const hit = await verifySameImage('win-dotnet-jpeg');
+        if (hit) return hit;
+      }
+    } else if (process.platform === 'darwin') {
+      const rSips = await execFilePromise(
+        '/usr/bin/sips',
+        ['-Z', String(maxEdge), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality), inputPath, '--out', outPath],
+        { timeoutMs },
+      );
+      if (rSips.ok) {
+        const hit = await verifySameImage('macos-sips-jpeg');
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  if (ext === '.webp') {
+    const rFf = await execFilePromise(
+      ffmpegBin,
+      ['-y', '-loglevel', 'error', '-i', inputPath, '-frames:v', '1', '-vf', scaleVf, '-c:v', 'libwebp', '-quality', String(quality), outPath],
+      { timeoutMs },
+    );
+    if (rFf.ok) {
+      const hit = await verifySameImage('ffmpeg-webp');
+      if (hit) return hit;
+    }
+    const pyWebp = [
+      'import sys',
+      'from PIL import Image, features',
+      'if not features.check("webp"): sys.exit(2)',
+      'src, dst, max_edge, q = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])',
+      'im = Image.open(src)',
+      'im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)',
+      'if im.mode not in ("RGB", "RGBA"): im = im.convert("RGBA" if "A" in im.getbands() else "RGB")',
+      'im.save(dst, "WEBP", quality=q, method=4)',
+    ].join('\n');
+    for (const pyCmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      const rPy = await execFilePromise(pyCmd, ['-c', pyWebp, inputPath, outPath, String(maxEdge), String(quality)], { timeoutMs });
+      if (rPy.ok) {
+        const hit = await verifySameImage('pillow-webp');
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Compress a user-uploaded image/video/audio file IN-PLACE while strictly preserving its original
+ * container/format (extension + magic bytes) so host MIME declarations remain 100% valid.
+ * Only replaces the file when output is strictly smaller by a meaningful margin (anti-bloat guard).
+ */
+export async function compressUploadedMediaInPlace(
+  filePath,
+  {
+    maxEdge = 1280,
+    imageQuality = 80,
+    minImageBytes = 180 * 1024,
+    minVideoBytes = Math.round(1.5 * 1024 * 1024),
+    minAudioBytes = 512 * 1024,
+    videoFps = 1,
+    videoCrf = 30,
+    audioBitrateKbps = 32,
+    ffmpegBin = 'ffmpeg',
+    timeoutMs = 20_000,
+  } = {},
+) {
+  const absPath = path.resolve(String(filePath || ''));
+  const cls = classifyUploadedMediaFile(absPath);
+  if (!cls) {
+    return { ok: true, compressed: false, skipped: true, reason: 'unsupported_ext' };
+  }
+  const st = await fs.stat(absPath).catch(() => null);
+  if (!st || !st.isFile() || st.size <= 0) {
+    return { ok: false, compressed: false, skipped: true, reason: 'missing_file' };
+  }
+  if (st.size > MAX_TTFT_MEDIA_INPUT_BYTES) {
+    return { ok: true, compressed: false, skipped: true, reason: 'too_large' };
+  }
+
+  const clampedMaxEdge = Math.max(320, Math.min(2048, Math.round(Number(maxEdge) || 1280)));
+  const clampedQuality = Math.max(50, Math.min(92, Math.round(Number(imageQuality) || 80)));
+  const clampedFps = Math.max(0.5, Math.min(5, Number(videoFps) || 1));
+  const clampedCrf = Math.max(20, Math.min(38, Math.round(Number(videoCrf) || 30)));
+  const clampedBitrate = Math.max(16, Math.min(64, Math.round(Number(audioBitrateKbps) || 32)));
+  const clampedTimeout = Math.max(3000, Math.min(60_000, Math.round(Number(timeoutMs) || 20_000)));
+
+  const tmpOut = path.join(
+    os.tmpdir(),
+    `agy-ttft-up-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${cls.ext}`,
+  );
+
+  try {
+    if (cls.kind === 'image') {
+      const head = await readFileHeadBytes(absPath, 65536);
+      const hdr = inspectRasterImageHeader(head);
+      if (!extMatchesImageHeader(cls.ext, hdr)) {
+        return { ok: true, compressed: false, skipped: true, reason: 'header_mismatch' };
+      }
+      const w = hdr.width || 0;
+      const h = hdr.height || 0;
+      if (w > MAX_TTFT_IMAGE_DIM || h > MAX_TTFT_IMAGE_DIM || w * h > MAX_TTFT_IMAGE_PIXELS) {
+        return { ok: true, compressed: false, skipped: true, reason: 'dim_limit' };
+      }
+      if (Math.max(w, h) <= clampedMaxEdge && st.size < minImageBytes) {
+        return { ok: true, compressed: false, skipped: true, reason: 'already_small', originalBytes: st.size };
+      }
+
+      const encoded = await transcodeSameFormatImage({
+        inputPath: absPath,
+        outPath: tmpOut,
+        ext: cls.ext,
+        maxEdge: clampedMaxEdge,
+        quality: clampedQuality,
+        ffmpegBin,
+        timeoutMs: clampedTimeout,
+      });
+      if (!encoded) {
+        return { ok: true, compressed: false, skipped: true, reason: 'encode_unavailable', originalBytes: st.size };
+      }
+      if (encoded.size >= st.size * 0.9 || st.size - encoded.size < 4096) {
+        return {
+          ok: true,
+          compressed: false,
+          skipped: true,
+          reason: 'no_savings',
+          originalBytes: st.size,
+          candidateBytes: encoded.size,
+        };
+      }
+      const swapped = await replaceFileInPlaceSafe(absPath, encoded.outPath);
+      if (!swapped) {
+        return { ok: false, compressed: false, skipped: true, reason: 'replace_failed', originalBytes: st.size };
+      }
+      const savedPct = Math.round(((st.size - encoded.size) / st.size) * 1000) / 10;
+      return {
+        ok: true,
+        compressed: true,
+        kind: 'image',
+        ext: cls.ext,
+        engine: encoded.engine,
+        originalBytes: st.size,
+        optimizedBytes: encoded.size,
+        savedPct,
+        width: encoded.width,
+        height: encoded.height,
+      };
+    }
+
+    if (cls.kind === 'video') {
+      if (st.size < minVideoBytes) {
+        return { ok: true, compressed: false, skipped: true, reason: 'already_small', originalBytes: st.size };
+      }
+      const vf = `fps=${clampedFps},scale='min(${clampedMaxEdge},iw)':'min(${clampedMaxEdge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+      const attempts =
+        cls.ext === '.webm'
+          ? [
+              {
+                engine: 'ffmpeg-vp9-webm',
+                args: [
+                  '-y', '-loglevel', 'error', '-i', absPath,
+                  '-map', '0:v:0', '-map', '0:a:0?', '-sn',
+                  '-vf', vf, '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '6', '-crf', String(Math.min(40, clampedCrf + 4)), '-b:v', '0',
+                  '-c:a', 'libopus', '-ac', '1', '-b:a', `${Math.min(32, clampedBitrate)}k`,
+                  tmpOut,
+                ],
+              },
+              {
+                engine: 'ffmpeg-vp8-webm',
+                args: [
+                  '-y', '-loglevel', 'error', '-i', absPath,
+                  '-map', '0:v:0', '-map', '0:a:0?', '-sn',
+                  '-vf', vf, '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '6', '-crf', String(clampedCrf), '-b:v', '400k',
+                  '-c:a', 'libvorbis', '-ac', '1', '-b:a', `${clampedBitrate}k`,
+                  tmpOut,
+                ],
+              },
+            ]
+          : [
+              {
+                engine: 'ffmpeg-h264',
+                args: [
+                  '-y', '-loglevel', 'error', '-i', absPath,
+                  '-map', '0:v:0', '-map', '0:a:0?', '-sn',
+                  '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(clampedCrf), '-pix_fmt', 'yuv420p',
+                  '-c:a', 'aac', '-ac', '1', '-ar', '16000', '-b:a', `${clampedBitrate}k`,
+                  ...(cls.ext === '.mp4' || cls.ext === '.mov' ? ['-movflags', '+faststart'] : []),
+                  tmpOut,
+                ],
+              },
+              {
+                engine: 'ffmpeg-mpeg4',
+                args: [
+                  '-y', '-loglevel', 'error', '-i', absPath,
+                  '-map', '0:v:0', '-map', '0:a:0?', '-sn',
+                  '-vf', vf, '-c:v', 'mpeg4', '-q:v', String(Math.max(4, Math.min(28, Math.round((clampedCrf - 16) * 0.9)))),
+                  '-c:a', 'aac', '-ac', '1', '-ar', '16000', '-b:a', `${clampedBitrate}k`,
+                  ...(cls.ext === '.mp4' || cls.ext === '.mov' ? ['-movflags', '+faststart'] : []),
+                  tmpOut,
+                ],
+              },
+            ];
+
+      let best = null;
+      for (const att of attempts) {
+        const r = await execFilePromise(ffmpegBin, att.args, { timeoutMs: clampedTimeout });
+        if (r.ok) {
+          const ost = await fs.stat(tmpOut).catch(() => null);
+          if (ost && ost.isFile() && ost.size >= 128) {
+            best = { outPath: tmpOut, size: ost.size, engine: att.engine };
+            break;
+          }
+          await fs.rm(tmpOut, { force: true }).catch(() => {});
+        } else if (
+          r.err?.code === 'ENOENT' ||
+          /not recognized|ENOENT/i.test(String(r.stderr || r.err?.message || ''))
+        ) {
+          return { ok: true, compressed: false, skipped: true, reason: 'missing_ffmpeg', originalBytes: st.size };
+        }
+      }
+      if (!best) {
+        return { ok: true, compressed: false, skipped: true, reason: 'encode_failed', originalBytes: st.size };
+      }
+      if (best.size >= st.size * 0.85) {
+        return {
+          ok: true,
+          compressed: false,
+          skipped: true,
+          reason: 'no_savings',
+          originalBytes: st.size,
+          candidateBytes: best.size,
+        };
+      }
+      const swapped = await replaceFileInPlaceSafe(absPath, best.outPath);
+      if (!swapped) {
+        return { ok: false, compressed: false, skipped: true, reason: 'replace_failed', originalBytes: st.size };
+      }
+      const savedPct = Math.round(((st.size - best.size) / st.size) * 1000) / 10;
+      return {
+        ok: true,
+        compressed: true,
+        kind: 'video',
+        ext: cls.ext,
+        engine: best.engine,
+        originalBytes: st.size,
+        optimizedBytes: best.size,
+        savedPct,
+      };
+    }
+
+    if (cls.kind === 'audio') {
+      if (st.size < minAudioBytes) {
+        return { ok: true, compressed: false, skipped: true, reason: 'already_small', originalBytes: st.size };
+      }
+      const attempts = [];
+      if (cls.ext === '.mp3') {
+        attempts.push({
+          engine: 'ffmpeg-mp3',
+          args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', `${clampedBitrate}k`, tmpOut],
+        });
+      } else if (cls.ext === '.m4a') {
+        attempts.push({
+          engine: 'ffmpeg-aac',
+          args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-ar', '16000', '-c:a', 'aac', '-b:a', `${clampedBitrate}k`, '-movflags', '+faststart', tmpOut],
+        });
+      } else if (cls.ext === '.ogg') {
+        attempts.push(
+          {
+            engine: 'ffmpeg-opus',
+            args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-c:a', 'libopus', '-b:a', `${Math.min(24, clampedBitrate)}k`, tmpOut],
+          },
+          {
+            engine: 'ffmpeg-vorbis',
+            args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-ar', '16000', '-c:a', 'libvorbis', '-b:a', `${clampedBitrate}k`, tmpOut],
+          },
+        );
+      } else if (cls.ext === '.wav') {
+        attempts.push({
+          engine: 'ffmpeg-wav-16k-mono',
+          args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', tmpOut],
+        });
+      } else if (cls.ext === '.flac') {
+        attempts.push({
+          engine: 'ffmpeg-flac-16k-mono',
+          args: ['-y', '-loglevel', 'error', '-i', absPath, '-vn', '-sn', '-ac', '1', '-ar', '16000', '-c:a', 'flac', '-compression_level', '8', tmpOut],
+        });
+      }
+
+      let best = null;
+      for (const att of attempts) {
+        const r = await execFilePromise(ffmpegBin, att.args, { timeoutMs: clampedTimeout });
+        if (r.ok) {
+          const ost = await fs.stat(tmpOut).catch(() => null);
+          if (ost && ost.isFile() && ost.size >= 128) {
+            best = { outPath: tmpOut, size: ost.size, engine: att.engine };
+            break;
+          }
+          await fs.rm(tmpOut, { force: true }).catch(() => {});
+        } else if (
+          r.err?.code === 'ENOENT' ||
+          /not recognized|ENOENT/i.test(String(r.stderr || r.err?.message || ''))
+        ) {
+          return { ok: true, compressed: false, skipped: true, reason: 'missing_ffmpeg', originalBytes: st.size };
+        }
+      }
+      if (!best) {
+        return { ok: true, compressed: false, skipped: true, reason: 'encode_failed', originalBytes: st.size };
+      }
+      if (best.size >= st.size * 0.85) {
+        return {
+          ok: true,
+          compressed: false,
+          skipped: true,
+          reason: 'no_savings',
+          originalBytes: st.size,
+          candidateBytes: best.size,
+        };
+      }
+      const swapped = await replaceFileInPlaceSafe(absPath, best.outPath);
+      if (!swapped) {
+        return { ok: false, compressed: false, skipped: true, reason: 'replace_failed', originalBytes: st.size };
+      }
+      const savedPct = Math.round(((st.size - best.size) / st.size) * 1000) / 10;
+      return {
+        ok: true,
+        compressed: true,
+        kind: 'audio',
+        ext: cls.ext,
+        engine: best.engine,
+        originalBytes: st.size,
+        optimizedBytes: best.size,
+        savedPct,
+      };
+    }
+
+    return { ok: true, compressed: false, skipped: true, reason: 'unsupported_ext' };
+  } finally {
+    await fs.rm(tmpOut, { force: true }).catch(() => {});
+  }
+}
+
 export function resolveLanguageServerLogPath(paths = {}, platform = process.platform, env = process.env) {
   if (typeof paths?.lsLogPath === 'string' && paths.lsLogPath.trim()) {
     return paths.lsLogPath.trim();

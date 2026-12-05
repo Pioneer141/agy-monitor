@@ -307,6 +307,20 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
     }),
   }),
   Object.freeze({
+    hookKey: 'agy-ttft-upload-compress',
+    boostKey: 'ttftBoost',
+    template: Object.freeze({
+      enabled: true,
+      PreInvocation: [
+        {
+          type: 'command',
+          command: 'node ./hooks/ttft_upload_compress_hook.mjs',
+          timeout: 30,
+        },
+      ],
+    }),
+  }),
+  Object.freeze({
     hookKey: 'agy-sandbox-memory',
     boostKey: 'sandboxMemory',
     template: Object.freeze({

@@ -45,9 +45,9 @@ export const BOOST_ITEMS = Object.freeze([
     tier: "recommended",
     defaultEnabled: true,
     title: "首字优化",
-    shortDesc: "图压 WebP、视频降帧压体积，减首字卡顿",
+    shortDesc: "图视音轻量化，粘贴附件自动无感压缩减卡顿",
     intro:
-      "启用后提供图、视频与音频本地轻量化压缩：大图转 ≤1280px WebP，大视频降 1fps 轻量 MP4，大音频转 32kbps MP3，大幅削减每轮重传耗时，显著加快 Gemini 首字速度。",
+      "启用后对图/视频/音频自动轻量化：不仅工具读本地媒体自动压小，直接粘贴或拖入输入框的图片、录屏与音频也在发送前零注入自动同格式压缩，大幅削减重传耗时与首字卡顿。",
     imageAssetId: "ttft-benchmark",
     imageAlt: "首字优化实测对比：4 张 2560×1600 截图带图 3 轮平均 TTFT 从 9.76s 降至 5.65s（-42.1%）",
     imageCaption: "实测对比（同模型 4 张 2560×1600 截图）：带图平均首字 9.76s → 5.65s（-42.1%），点击可放大",

@@ -10,6 +10,7 @@
 <body>
   <div class="aux-pane-shell" id="auxPaneShell">
     <div class="workspace-wallpaper-layer" id="workspaceWallpaperLayer" aria-hidden="true"></div>
+    <div class="workspace-ambient-stage" id="workspaceAmbientStage" aria-hidden="true"></div>
 
     <div class="right-pane-canvas" id="rightPaneCanvas">
       <main class="monitor-dashboard" id="monitorDashboard" aria-label="Antigravity 上下文监控面板">
@@ -999,6 +1000,58 @@
               </div>
             </div>
           </section>
+
+          <!-- 底部全宽模块：氛围彩蛋（飘雪霜檐 / 落樱 / 雨夜 / 流萤 / 红枫 / 流星 / 赛博） -->
+          <section class="theme-section theme-ambient-effect-section" id="ambientEffectSection" aria-label="氛围彩蛋" data-i18n-aria="theme.ambient.aria">
+            <div class="theme-section-header">
+              <div class="theme-section-title-wrap">
+                <span class="theme-section-title" data-i18n="theme.ambient.title">氛围彩蛋</span>
+                <span class="theme-section-sub" id="ambientEffectActiveBadge" data-i18n="theme.ambient.effect.none">关闭</span>
+                <span class="theme-section-sub composer-style-hint" id="ambientEffectHint" data-i18n="theme.ambient.sub">默认关闭零开销；开启后会增加少量 GPU/CPU 合成占用，按需游玩</span>
+              </div>
+              <div class="theme-section-actions">
+                <button class="theme-pill-btn" id="ambientRandomBtn" type="button" data-i18n="theme.ambient.random">随机彩蛋</button>
+                <button class="theme-pill-btn" id="ambientClearBtn" type="button" data-i18n="theme.ambient.clear" disabled>关闭特效</button>
+              </div>
+            </div>
+            <div class="ambient-effect-grid" id="ambientEffectGrid" role="radiogroup" aria-label="氛围彩蛋选择" data-i18n-aria="theme.ambient.aria"></div>
+            <div class="ambient-controls-panel" id="ambientControlsPanel">
+              <div class="ambient-scope-row" role="group" aria-label="特效作用域" data-i18n-aria="theme.ambient.scopeLabel">
+                <span class="ambient-scope-label" data-i18n="theme.ambient.scopeLabel">作用域</span>
+                <label class="ambient-scope-check" for="ambientScopeConsoleCb">
+                  <input type="checkbox" id="ambientScopeConsoleCb" checked />
+                  <span data-i18n="theme.ambient.scopeConsole">控制台</span>
+                </label>
+                <label class="ambient-scope-check" for="ambientScopeHostWindowCb">
+                  <input type="checkbox" id="ambientScopeHostWindowCb" checked />
+                  <span data-i18n="theme.ambient.scopeHostWindow">原生窗口</span>
+                </label>
+                <label class="ambient-scope-check" for="ambientScopeComposerCb">
+                  <input type="checkbox" id="ambientScopeComposerCb" checked />
+                  <span data-i18n="theme.ambient.scopeComposer">输入框</span>
+                </label>
+                <label class="ambient-scope-check is-fullscreen-scope" for="ambientScopeFullscreenCb" title="勾选全屏后其余三项同步全选" data-i18n-title="theme.ambient.scopeFullscreenHint">
+                  <input type="checkbox" id="ambientScopeFullscreenCb" checked />
+                  <span data-i18n="theme.ambient.scopeFullscreen">全屏</span>
+                </label>
+              </div>
+              <div class="ambient-controls-bottom">
+                <label class="ambient-intensity-item" for="ambientIntensityInput">
+                  <span class="composer-tweak-label-row">
+                    <span class="composer-tweak-label" data-i18n="theme.ambient.intensity">氛围浓度</span>
+                    <span class="composer-tweak-val" id="ambientIntensityVal">100%</span>
+                  </span>
+                  <input class="theme-slider" id="ambientIntensityInput" type="range" min="25" max="150" step="5" value="100" />
+                </label>
+                <div class="ambient-toggles-row">
+                  <button class="theme-pill-btn is-toggled" id="ambientInteractiveBtn" type="button" aria-pressed="true">
+                    <span class="theme-toggle-dot" aria-hidden="true"></span>
+                    <span data-i18n="theme.ambient.interactive">鼠标与打字互动</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
 
         <!-- 账号面板：多账号 OAuth 授权 / 导入 / 额度监控 / 安全无感切换 -->
@@ -1663,7 +1716,7 @@
               <div class="boost-row is-enabled" role="listitem" data-boost-row="ttftBoost">
                 <div class="boost-row-text">
                   <span class="boost-row-title">首字优化</span>
-                  <span class="boost-row-desc">图压 WebP、视频降帧压体积，减首字卡顿</span>
+                  <span class="boost-row-desc">图视音轻量化，粘贴附件自动无感压缩减卡顿</span>
                 </div>
                 <div class="boost-row-controls">
                   <button

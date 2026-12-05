@@ -27,7 +27,9 @@ import {
   autoRecordLedgerEvent,
   buildBoostRulesBlock,
   classifyMediaFileExt,
+  classifyUploadedMediaFile,
   compactTextOutput,
+  compressUploadedMediaInPlace,
   deriveLedgerScopeKey,
   extractCodeOutline,
   inspectAuditTelemetry,
@@ -59,6 +61,7 @@ import {
   evaluateDangerGuardHook,
 } from '../hooks/danger_guard_hook.mjs';
 import { evaluateSessionHandoffHook } from '../hooks/session_handoff_hook.mjs';
+import { evaluateTtftUploadHook } from '../hooks/ttft_upload_compress_hook.mjs';
 import {
   buildSessionDigest,
   extractPinnedInvariants,
@@ -238,6 +241,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   let hooksJson = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
   assert.equal(hooksJson['agy-danger-guard'].enabled, true);
   assert.equal(hooksJson['agy-session-handoff'].enabled, true);
+  assert.equal(hooksJson['agy-ttft-upload-compress'].enabled, true);
   assert.equal(hooksJson['agy-sandbox-memory'].enabled, true);
   assert.equal(hooksJson['agy-nested-rules'].enabled, true);
   assert.ok(hooksJson['agy-mastery-self-summary']);
@@ -266,6 +270,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   hooksJson = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
   assert.equal(hooksJson['agy-danger-guard'].enabled, false);
   assert.equal(hooksJson['agy-session-handoff'].enabled, false);
+  assert.equal(hooksJson['agy-ttft-upload-compress'].enabled, false);
   assert.ok(hooksJson['agy-mastery-self-summary']);
 
   // Built-in boost illustration allowlist endpoint
@@ -2698,4 +2703,147 @@ test('searchLocalSessions extracts commands/code/qa with empty-query browse mode
   assert.equal(searchRoute.ok, true);
   assert.equal(searchRoute.totalHits, 1);
   assert.match(searchRoute.hits[0].copyText, /npm run sync/);
+});
+
+test('ttftBoost: PreInvocation hook & compressUploadedMediaInPlace compress pasted/dropped uploads in-place with format parity and idempotency', async (t) => {
+  const { root, paths } = makeTempPaths(t);
+  const convId = 'conv-ttft-upload-test';
+  const artDir = path.join(paths.appDataDir, 'brain', convId);
+  const uploadDir = path.join(artDir, '.user_uploaded');
+  fs.mkdirSync(uploadDir, { recursive: true });
+
+  // 1. Extension classifier covers image/video/audio and rejects documents/svg/gif
+  assert.deepEqual(classifyUploadedMediaFile('media_1.PNG'), { kind: 'image', ext: '.png' });
+  assert.deepEqual(classifyUploadedMediaFile('media_2.jpeg'), { kind: 'image', ext: '.jpeg' });
+  assert.deepEqual(classifyUploadedMediaFile('media_3.webp'), { kind: 'image', ext: '.webp' });
+  assert.deepEqual(classifyUploadedMediaFile('clip.mp4'), { kind: 'video', ext: '.mp4' });
+  assert.deepEqual(classifyUploadedMediaFile('voice.wav'), { kind: 'audio', ext: '.wav' });
+  assert.equal(classifyUploadedMediaFile('doc.pdf'), null);
+  assert.equal(classifyUploadedMediaFile('icon.svg'), null);
+
+  // 2. Direct in-place PNG compression preserves PNG magic bytes & shrinks 1600x900 screenshot
+  const directPng = path.join(root, 'direct_big.png');
+  const origBigBuf = buildSyntheticPng(1600, 900);
+  fs.writeFileSync(directPng, origBigBuf);
+  const directRes = await compressUploadedMediaInPlace(directPng, { maxEdge: 1280 });
+  assert.equal(directRes.ok, true);
+  assert.equal(directRes.compressed, true);
+  assert.equal(directRes.kind, 'image');
+  assert.equal(directRes.ext, '.png');
+  assert.ok(directRes.optimizedBytes < origBigBuf.length * 0.9, 'in-place PNG should shrink by >10%');
+  const postDirectBuf = fs.readFileSync(directPng);
+  const postHdr = inspectRasterImageHeader(postDirectBuf);
+  assert.equal(postHdr?.mime, 'image/png');
+  assert.ok(Math.max(postHdr.width, postHdr.height) <= 1280);
+
+  // Small image & invalid header are safely skipped untouched
+  const smallPng = path.join(root, 'small.png');
+  const smallBuf = buildSyntheticPng(200, 120);
+  fs.writeFileSync(smallPng, smallBuf);
+  const smallRes = await compressUploadedMediaInPlace(smallPng, { maxEdge: 1280 });
+  assert.equal(smallRes.compressed, false);
+  assert.equal(smallRes.reason, 'already_small');
+  assert.equal(fs.readFileSync(smallPng).length, smallBuf.length);
+
+  const fakePng = path.join(root, 'fake.png');
+  fs.writeFileSync(fakePng, Buffer.alloc(300 * 1024, 0x41));
+  const fakeRes = await compressUploadedMediaInPlace(fakePng);
+  assert.equal(fakeRes.compressed, false);
+  assert.equal(fakeRes.reason, 'header_mismatch');
+
+  // 3. PreInvocation hook respects ttftBoost:false, /compact, and >15m historical files
+  const bigUploadPath = path.join(uploadDir, 'media_fresh_big.png');
+  const oldUploadPath = path.join(uploadDir, 'media_old_big.png');
+  fs.writeFileSync(bigUploadPath, origBigBuf);
+  fs.writeFileSync(oldUploadPath, origBigBuf);
+  const oldTime = new Date(Date.now() - 30 * 60 * 1000);
+  fs.utimesSync(oldUploadPath, oldTime, oldTime);
+
+  // Disabled via user_prefs.json -> untouched
+  fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(paths.pluginDataDir, 'user_prefs.json'),
+    JSON.stringify({ boost: { ttftBoost: false } }),
+    'utf8',
+  );
+  const outOff = await evaluateTtftUploadHook(
+    { hookEventName: 'PreInvocation', conversationId: convId, artifactDirectoryPath: artDir, lastUserInput: 'look' },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+  );
+  assert.deepEqual(outOff, {});
+  assert.equal(fs.statSync(bigUploadPath).size, origBigBuf.length);
+
+  // Enabled, but `/compact` -> untouched
+  fs.writeFileSync(
+    path.join(paths.pluginDataDir, 'user_prefs.json'),
+    JSON.stringify({ boost: { ttftBoost: true } }),
+    'utf8',
+  );
+  const outCompact = await evaluateTtftUploadHook(
+    { hookEventName: 'PreInvocation', conversationId: convId, artifactDirectoryPath: artDir, lastUserInput: '/compact' },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+  );
+  assert.deepEqual(outCompact, {});
+  assert.equal(fs.statSync(bigUploadPath).size, origBigBuf.length);
+
+  // Normal turn with ttftBoost:true -> compresses fresh big upload in-place, leaves old upload untouched, returns {}
+  const outOn = await evaluateTtftUploadHook(
+    { hookEventName: 'PreInvocation', conversationId: convId, artifactDirectoryPath: artDir, lastUserInput: 'check this' },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+  );
+  assert.deepEqual(outOn, {});
+  const compressedSize = fs.statSync(bigUploadPath).size;
+  assert.ok(compressedSize < origBigBuf.length * 0.9, 'hook must compress fresh pasted PNG in-place');
+  assert.equal(inspectRasterImageHeader(fs.readFileSync(bigUploadPath))?.mime, 'image/png');
+  assert.equal(fs.statSync(oldUploadPath).size, origBigBuf.length, 'hook must not touch >15m historical uploads');
+
+  const eventsFile = path.join(paths.pluginDataDir, 'ttft_upload_events.json');
+  const events1 = JSON.parse(fs.readFileSync(eventsFile, 'utf8'));
+  assert.equal(events1.compressedCount, 1);
+  assert.ok(events1.savedBytes > 0);
+  assert.equal(events1.recent[0].name, 'media_fresh_big.png');
+
+  // Second invocation is idempotent (state ledger skips already-compressed file)
+  const mtimeAfter1 = fs.statSync(bigUploadPath).mtimeMs;
+  const outAgain = await evaluateTtftUploadHook(
+    { hookEventName: 'PreInvocation', conversationId: convId, artifactDirectoryPath: artDir, lastUserInput: 'next' },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+  );
+  assert.deepEqual(outAgain, {});
+  assert.equal(fs.statSync(bigUploadPath).mtimeMs, mtimeAfter1);
+  const events2 = JSON.parse(fs.readFileSync(eventsFile, 'utf8'));
+  assert.equal(events2.compressedCount, 1);
+
+  // 4. Real ffmpeg video & audio in-place same-format compression when host has ffmpeg
+  const hasFfmpeg = await new Promise((resolve) => {
+    execFile('ffmpeg', ['-version'], { timeout: 4000 }, (err) => resolve(!err));
+  });
+  if (hasFfmpeg) {
+    const mp4Path = path.join(uploadDir, 'media_screen.mp4');
+    const wavPath = path.join(uploadDir, 'media_voice.wav');
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=15:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2', '-c:v', 'libx264', '-crf', '18', '-c:a', 'aac', '-b:a', '128k', mp4Path],
+        { timeout: 25_000, windowsHide: true },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3', '-ac', '2', '-c:a', 'pcm_s16le', wavPath],
+        { timeout: 15_000, windowsHide: true },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+    const origMp4 = fs.statSync(mp4Path).size;
+    const origWav = fs.statSync(wavPath).size;
+    const vidRes = await compressUploadedMediaInPlace(mp4Path, { minVideoBytes: 1024 });
+    const audRes = await compressUploadedMediaInPlace(wavPath, { minAudioBytes: 1024 });
+    assert.equal(vidRes.compressed, true, 'real MP4 should compress in-place');
+    assert.ok(fs.statSync(mp4Path).size < origMp4 * 0.85);
+    assert.equal(audRes.compressed, true, 'real stereo 48kHz WAV should compress to mono 16kHz WAV in-place');
+    assert.ok(fs.statSync(wavPath).size < origWav * 0.4);
+  }
 });

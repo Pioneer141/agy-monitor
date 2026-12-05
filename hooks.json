@@ -40,6 +40,16 @@
       }
     ]
   },
+  "agy-ttft-upload-compress": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/ttft_upload_compress_hook.mjs",
+        "timeout": 30
+      }
+    ]
+  },
   "agy-sandbox-memory": {
     "enabled": false,
     "PostToolUse": [
