@@ -208,6 +208,8 @@ export function resolvePaths(overrides = {}) {
     quotaAutoResumeFile: path.join(pluginDataDir, 'quota_auto_resume.json'),
     dangerGuardEventsFile: path.join(pluginDataDir, 'danger_guard_events.json'),
     sessionHandoffEventsFile: path.join(pluginDataDir, 'session_handoff_events.json'),
+    sandboxMemoryFile: path.join(pluginDataDir, 'sandbox_memory.json'),
+    nestedRulesStateFile: path.join(pluginDataDir, 'nested_rules_state.json'),
     sessionsMetaFile: path.join(pluginDataDir, 'sessions_meta.json'),
     themesFile: path.join(pluginDataDir, 'themes.json'),
     customPresetsFile: path.join(pluginDataDir, 'presets_custom.json'),

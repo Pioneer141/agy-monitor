@@ -522,6 +522,10 @@ export const DICT = Object.freeze({
     'runtime.downgradeRequestedHint': '与本次请求模型不一致',
     'runtime.requestedModelTag': '请求 {model}',
     'runtime.aliasHint': '检测到上游别名或灰测',
+    'runtime.idleCacheRiskText': '长上下文（{tokens}）已闲置 {min} 分钟，提示缓存可能已过期，续问前建议先压缩或跨窗接力',
+    'runtime.toastCopiedCompact': '已复制 /compact，发给 AI 即可安全压缩当前会话',
+    'runtime.toastCopiedHandoff': '已复制跨窗接力指令，新建会话粘贴即可无缝续跑',
+    'runtime.toastCopyFailed': '复制失败，请手动操作',
 
     // Mastery Tab (Placeholder)
     'mastery.title': '掌握',
@@ -1247,6 +1251,10 @@ export const DICT = Object.freeze({
     'runtime.downgradeRequestedHint': 'Differs from requested model',
     'runtime.requestedModelTag': 'Requested {model}',
     'runtime.aliasHint': 'Upstream alias / A/B detected',
+    'runtime.idleCacheRiskText': 'Large context ({tokens}) idle {min}m — prompt cache may have expired; compact or hand off first',
+    'runtime.toastCopiedCompact': 'Copied /compact — send to AI to safely compact the current session',
+    'runtime.toastCopiedHandoff': 'Copied session handoff prompt — paste in a new chat to resume',
+    'runtime.toastCopyFailed': 'Copy failed, please copy manually',
 
     // Mastery Tab (Placeholder)
     'mastery.title': 'Mastery',

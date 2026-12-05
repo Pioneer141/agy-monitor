@@ -306,6 +306,59 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
       ],
     }),
   }),
+  Object.freeze({
+    hookKey: 'agy-sandbox-memory',
+    boostKey: 'sandboxMemory',
+    template: Object.freeze({
+      enabled: false,
+      PostToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/sandbox_memory_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: 'node ./hooks/sandbox_memory_hook.mjs',
+          timeout: 5,
+        },
+      ],
+    }),
+  }),
+  Object.freeze({
+    hookKey: 'agy-nested-rules',
+    boostKey: 'nestedRules',
+    template: Object.freeze({
+      enabled: false,
+      PreToolUse: [
+        {
+          matcher:
+            'read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|mcp_agy-monitor_boost_mcp_boost_apply_edits|mcp_agy-monitor_boost_mcp_boost_batch_search|mcp_agy-monitor_boost_mcp_boost_read_delta',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/nested_rules_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: 'node ./hooks/nested_rules_hook.mjs',
+          timeout: 5,
+        },
+      ],
+    }),
+  }),
 ]);
 
 const MASTERY_HOOK_KEY = 'agy-mastery-self-summary';

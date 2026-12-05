@@ -225,6 +225,9 @@ function normalizeAntiBanProfile(raw) {
   if (typeof raw.accountsAutoSwitchEnabled === 'boolean') {
     out.accountsAutoSwitchEnabled = raw.accountsAutoSwitchEnabled;
   }
+  if (typeof raw.chatUxBoost === 'boolean') {
+    out.chatUxBoost = raw.chatUxBoost;
+  }
   if (Number.isFinite(Number(raw.savedAtMs)) && Number(raw.savedAtMs) > 0) {
     out.savedAtMs = Math.round(Number(raw.savedAtMs));
   }

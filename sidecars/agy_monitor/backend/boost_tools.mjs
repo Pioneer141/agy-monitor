@@ -59,7 +59,12 @@ export const OPTIONAL_BOOST_KEYS = Object.freeze([
   'dangerGuard',
   'auditSaver',
   'quotaAutoResume',
+  'sandboxMemory',
+  'nestedRules',
+  'chatUxBoost',
 ]);
+
+export const HOST_INJECT_BOOST_KEYS = Object.freeze(['chatUxBoost']);
 
 export const BOOST_KEYS = Object.freeze([
   ...RECOMMENDED_BOOST_KEYS,
@@ -76,6 +81,9 @@ export const DEFAULT_BOOST_CONFIG = Object.freeze({
   dangerGuard: false,
   auditSaver: false,
   quotaAutoResume: false,
+  sandboxMemory: false,
+  nestedRules: false,
+  chatUxBoost: false,
 });
 
 export const COMPACT_MAX_BYTES = 8800;
@@ -139,6 +147,9 @@ export function normalizeBoostConfig(raw) {
     nativeFastIo: raw.nativeFastIo === true,
     dangerGuard: raw.dangerGuard === true,
     sessionHandoff: raw.sessionHandoff === true,
+    sandboxMemory: raw.sandboxMemory === true,
+    nestedRules: raw.nestedRules === true,
+    chatUxBoost: raw.chatUxBoost === true,
   };
 }
 
@@ -2448,6 +2459,113 @@ export function readDangerGuardStatus({ eventsFile, hooksFile, enabled = false }
     hookEnabledInFile,
     blockedCount,
     askedCount,
+    updatedAtMs,
+    recent,
+  };
+}
+
+export function readSandboxMemoryStatus({ memoryFile, hooksFile, enabled = false } = {}) {
+  let hookEnabledInFile = false;
+  if (hooksFile && fsSync.existsSync(hooksFile)) {
+    try {
+      const parsedHooks = JSON.parse(fsSync.readFileSync(hooksFile, 'utf8'));
+      const entry = parsedHooks?.['agy-sandbox-memory'];
+      hookEnabledInFile = Boolean(entry && entry.enabled !== false);
+    } catch {
+      hookEnabledInFile = false;
+    }
+  }
+  let captureCount = 0;
+  let hintCount = 0;
+  let updatedAtMs = 0;
+  let entries = [];
+  let recent = [];
+  if (memoryFile && fsSync.existsSync(memoryFile)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(memoryFile, 'utf8'));
+      captureCount = Math.max(0, Number(parsed?.captureCount) || 0);
+      hintCount = Math.max(0, Number(parsed?.hintCount) || 0);
+      updatedAtMs = Math.max(0, Number(parsed?.updatedAtMs) || 0);
+      if (Array.isArray(parsed?.entries)) {
+        entries = parsed.entries.slice(0, 12).map((e) => ({
+          signature: String(e?.signature || ''),
+          reasonCode: String(e?.reasonCode || ''),
+          reasonLabel: String(e?.reasonLabel || ''),
+          hits: Math.max(1, Number(e?.hits) || 1),
+          lastSeenAtMs: Math.max(0, Number(e?.lastSeenAtMs) || 0),
+        }));
+      }
+      if (Array.isArray(parsed?.recent)) {
+        recent = parsed.recent.slice(0, 10);
+      }
+    } catch {
+      // ignore malformed memory file
+    }
+  }
+  return {
+    ok: true,
+    enabled: Boolean(enabled),
+    hookEnabledInFile,
+    entryCount: entries.length,
+    captureCount,
+    hintCount,
+    updatedAtMs,
+    entries,
+    recent,
+  };
+}
+
+export function clearSandboxMemoryFile(memoryFile) {
+  if (!memoryFile) return { ok: false, cleared: false };
+  try {
+    if (fsSync.existsSync(memoryFile)) {
+      fsSync.rmSync(memoryFile, { force: true });
+    }
+    return { ok: true, cleared: true };
+  } catch (err) {
+    return { ok: false, cleared: false, error: err?.message || 'clear_failed' };
+  }
+}
+
+export function readNestedRulesStatus({ stateFile, hooksFile, enabled = false } = {}) {
+  let hookEnabledInFile = false;
+  if (hooksFile && fsSync.existsSync(hooksFile)) {
+    try {
+      const parsedHooks = JSON.parse(fsSync.readFileSync(hooksFile, 'utf8'));
+      const entry = parsedHooks?.['agy-nested-rules'];
+      hookEnabledInFile = Boolean(entry && entry.enabled !== false);
+    } catch {
+      hookEnabledInFile = false;
+    }
+  }
+  let injectCount = 0;
+  let blockedCount = 0;
+  let updatedAtMs = 0;
+  let recent = [];
+  let activeConversations = 0;
+  if (stateFile && fsSync.existsSync(stateFile)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(stateFile, 'utf8'));
+      injectCount = Math.max(0, Number(parsed?.injectCount) || 0);
+      blockedCount = Math.max(0, Number(parsed?.blockedCount) || 0);
+      updatedAtMs = Math.max(0, Number(parsed?.updatedAtMs) || 0);
+      if (parsed?.conversations && typeof parsed.conversations === 'object') {
+        activeConversations = Object.keys(parsed.conversations).length;
+      }
+      if (Array.isArray(parsed?.recent)) {
+        recent = parsed.recent.slice(0, 10);
+      }
+    } catch {
+      // ignore malformed state file
+    }
+  }
+  return {
+    ok: true,
+    enabled: Boolean(enabled),
+    hookEnabledInFile,
+    injectCount,
+    blockedCount,
+    activeConversations,
     updatedAtMs,
     recent,
   };

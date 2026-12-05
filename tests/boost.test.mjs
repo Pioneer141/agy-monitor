@@ -109,6 +109,9 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     'dangerGuard',
     'auditSaver',
     'quotaAutoResume',
+    'sandboxMemory',
+    'nestedRules',
+    'chatUxBoost',
   ]);
 
   const initialPrefs = await routes.get('GET /api/preferences')({});
@@ -122,6 +125,9 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     dangerGuard: false,
     auditSaver: false,
     quotaAutoResume: false,
+    sandboxMemory: false,
+    nestedRules: false,
+    chatUxBoost: false,
   });
 
   // Legacy removed flags are cleanly stripped during normalization
@@ -137,11 +143,23 @@ test('boost preferences default recommended ON + optional OFF, support single + 
       nativeFastIo: false,
       dangerGuard: false,
       sessionHandoff: false,
+      sandboxMemory: false,
+      nestedRules: false,
+      chatUxBoost: false,
     },
   );
 
   // Runtime/hook-only toggles produce +0 rule tokens in AGENTS.md
-  assert.equal(buildBoostRulesBlock({ quotaAutoResume: true, dangerGuard: true }), '');
+  assert.equal(
+    buildBoostRulesBlock({
+      quotaAutoResume: true,
+      dangerGuard: true,
+      sandboxMemory: true,
+      nestedRules: true,
+      chatUxBoost: true,
+    }),
+    '',
+  );
 
   // Seed existing custom text in rules/AGENTS.md & existing hook in hooks.json to verify non-destructive merge
   fs.mkdirSync(path.dirname(paths.rulesFile), { recursive: true });
@@ -170,6 +188,9 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     nativeFastIo: false,
     dangerGuard: false,
     sessionHandoff: false,
+    sandboxMemory: false,
+    nestedRules: false,
+    chatUxBoost: false,
   });
   let rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /My Existing Rule/);
@@ -184,7 +205,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.doesNotMatch(rulesText, /工程纪律/);
   assert.doesNotMatch(rulesText, /原生少回合提速/);
 
-  // Bulk enable all -> syncs rules + enables both managed hooks while keeping mastery hook intact
+  // Bulk enable all -> under default medium anti-ban, enables all 11 zero-invasive boosts & managed hooks while keeping chatUxBoost locked
   const allOn = await routes.get('POST /api/preferences/boost')({ all: true });
   assert.equal(allOn.ok, true);
   assert.equal(allOn.hooksSynced, true);
@@ -198,6 +219,9 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     nativeFastIo: true,
     dangerGuard: true,
     sessionHandoff: true,
+    sandboxMemory: true,
+    nestedRules: true,
+    chatUxBoost: false,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /boost_batch_search/);
@@ -214,9 +238,11 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   let hooksJson = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
   assert.equal(hooksJson['agy-danger-guard'].enabled, true);
   assert.equal(hooksJson['agy-session-handoff'].enabled, true);
+  assert.equal(hooksJson['agy-sandbox-memory'].enabled, true);
+  assert.equal(hooksJson['agy-nested-rules'].enabled, true);
   assert.ok(hooksJson['agy-mastery-self-summary']);
 
-  // Bulk disable all -> cleanly strips managed block and disables both managed hooks while preserving existing rule
+  // Bulk disable all -> cleanly strips managed block and disables all managed hooks while preserving existing rule
   const allOff = await routes.get('POST /api/preferences/boost')({ all: false });
   assert.equal(allOff.ok, true);
   assert.deepEqual(allOff.boost, {
@@ -229,6 +255,9 @@ test('boost preferences default recommended ON + optional OFF, support single + 
     nativeFastIo: false,
     dangerGuard: false,
     sessionHandoff: false,
+    sandboxMemory: false,
+    nestedRules: false,
+    chatUxBoost: false,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /My Existing Rule/);
@@ -514,7 +543,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
 test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, bulk toggles, hover preview -> click fullscreen modal', async () => {
   // 1. Copy constraints, descending order, tier split & HTML/bundle integrity
   assert.equal(BOOST_ITEMS.length, BOOST_KEYS.length);
-  assert.equal(BOOST_ITEMS.length, 9);
+  assert.equal(BOOST_ITEMS.length, 12);
   assert.deepEqual(BOOST_ITEMS.map((item) => item.key), BOOST_KEYS);
   assert.deepEqual(
     BOOST_ITEMS.filter((item) => item.tier === 'recommended').map((item) => item.key),
@@ -747,10 +776,11 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     };
 
     const hub = createBoostHub({ apiFetch });
+    hub.setAntiBanMode(false);
     const infoByKey = (key) => infoBtns.find((b) => b.getAttribute('data-boost-info') === key);
 
-    // Initial state: 6 recommended ON, 3 optional OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '6/9');
+    // Initial state: 6 recommended ON, 6 optional OFF
+    assert.equal(elements.get('boostCountBadge').textContent, '6/12');
     assert.equal(elements.get('boostDisableAllBtn').disabled, false);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
     for (const toggle of toggles) {
@@ -866,13 +896,13 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     elements.get('boostEnableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: true });
-    assert.equal(elements.get('boostCountBadge').textContent, '9/9');
+    assert.equal(elements.get('boostCountBadge').textContent, '12/12');
     assert.equal(toggles.every((t) => t.checked === true), true);
 
     elements.get('boostDisableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: false });
-    assert.equal(elements.get('boostCountBadge').textContent, '0/9');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/12');
     assert.equal(toggles.every((t) => t.checked === false), true);
 
     hub.destroy();

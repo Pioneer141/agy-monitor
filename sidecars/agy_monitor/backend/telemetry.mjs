@@ -505,6 +505,33 @@ function getRangeStartMs(range, nowMs) {
 /**
  * Queries real telemetry snapshot from telemetry_cache.db + user storage.
  */
+export const IDLE_CACHE_MIN_TOKENS = 120_000;
+export const IDLE_CACHE_MIN_IDLE_MS = 10 * 60 * 1000;
+
+export function computeIdleCacheGuard({
+  totalUsed = 0,
+  latestStepAtMs = 0,
+  activeConvId = '',
+  isRunning = false,
+  nowMs = Date.now(),
+  minTokens = IDLE_CACHE_MIN_TOKENS,
+  minIdleMs = IDLE_CACHE_MIN_IDLE_MS,
+} = {}) {
+  const tokens = Math.max(0, Math.round(Number(totalUsed) || 0));
+  const lastMs = Math.max(0, Math.round(Number(latestStepAtMs) || 0));
+  const idleMs = lastMs > 0 ? Math.max(0, nowMs - lastMs) : 0;
+  const idleMin = Math.floor(idleMs / 60_000);
+  const atRisk = Boolean(!isRunning && tokens >= minTokens && lastMs > 0 && idleMs >= minIdleMs);
+  return {
+    atRisk,
+    contextTokens: tokens,
+    idleMin,
+    convId: typeof activeConvId === 'string' ? activeConvId : '',
+    minTokens,
+    minIdleMin: Math.max(1, Math.round(minIdleMs / 60_000)),
+  };
+}
+
 export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts = {}) {
   const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
   const prefs = (await storage?.getPrefs?.()) || {};
@@ -1010,6 +1037,11 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
         requestedModelId,
         requestedModelLabel,
         cacheHitPct,
+        idleCacheGuard: computeIdleCacheGuard({
+          totalUsed,
+          latestStepAtMs: isEmptySelectedConv ? 0 : Math.max(0, Number(activeRow.last_step_at_ms || 0)),
+          activeConvId: targetConvId,
+        }),
       },
       availableModelsFromLogs,
     };

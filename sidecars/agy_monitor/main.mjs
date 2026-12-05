@@ -25,9 +25,13 @@ import {
 } from './backend/config_sync.mjs';
 import {
   BOOST_KEYS,
+  HOST_INJECT_BOOST_KEYS,
+  clearSandboxMemoryFile,
   inspectAuditTelemetry,
   normalizeBoostConfig,
   readDangerGuardStatus,
+  readNestedRulesStatus,
+  readSandboxMemoryStatus,
 } from './backend/boost_tools.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
 import { readSessionHandoffStatus, searchLocalSessions } from './backend/session_handoff.mjs';
@@ -806,8 +810,11 @@ export function createHudTelemetryPublisher(
       const pie = forceEmpty ? {} : (telemetry?.contextPie || {});
       const rt = forceEmpty ? {} : (telemetry?.runtimeTelemetry || {});
       const prefsForHud = await store?.getPrefs?.().catch(() => null);
+      const abPolicyForHud = getAntiBanPolicy(prefsForHud);
       const quotaQueryEnabled = prefsForHud?.quotaQueryEnabled !== false;
       const liteMode = Boolean(prefsForHud?.liteMode);
+      const chatUxBoost = !abPolicyForHud.blockHostInject && prefsForHud?.boost?.chatUxBoost === true;
+      const rawIdleGuard = !forceEmpty && rt.idleCacheGuard && typeof rt.idleCacheGuard === 'object' ? rt.idleCacheGuard : null;
       const cap = Number(pie.windowCap) || Number(prefsForHud?.windowCap) || 512000;
       const used = forceEmpty ? 0 : Math.max(0, Math.round(Number(pie.totalUsed) || 0));
       const percent = cap > 0 ? Math.max(0, Math.round((used / cap) * 100)) : 0;
@@ -845,6 +852,16 @@ export function createHudTelemetryPublisher(
       }
       const agentState =
         lastActiveSessionCount > 0 ? 'running' : lastUnreadSessionCount > 0 ? 'unread' : 'idle';
+      const idleCacheGuard = rawIdleGuard
+        ? {
+            ...rawIdleGuard,
+            atRisk: Boolean(
+              rawIdleGuard.atRisk &&
+                lastActiveSessionCount === 0 &&
+                prefsForHud?.boost?.contextOpt !== false,
+            ),
+          }
+        : null;
       const q = quotaQueryEnabled ? lastQuotaSnapshot : null;
       const quotaGemini5h = q ? q.gemini5h : null;
       const quotaGeminiWeekly = q ? q.geminiWeekly : null;
@@ -880,6 +897,8 @@ export function createHudTelemetryPublisher(
         activeSessionCount: lastActiveSessionCount,
         unreadSessionCount: lastUnreadSessionCount,
         agentState,
+        chatUxBoost,
+        idleCacheGuard,
         quotaQueryEnabled,
         liteMode,
         quotaGemini5h,
@@ -913,7 +932,8 @@ export function createHudTelemetryPublisher(
         .map((k) => `${k}:${Math.floor((Number(lastProjectLastActive[k]) || 0) / 60_000)}`)
         .join(',');
       const quotaSig = `${quotaQueryEnabled ? 1 : 0}:${quotaGemini5h ?? ''}:${q?.gemini5hResetMs ?? ''}:${quotaGeminiWeekly ?? ''}:${q?.geminiWeeklyResetMs ?? ''}:${quotaClaude5h ?? ''}:${q?.claude5hResetMs ?? ''}:${quotaClaudeWeekly ?? ''}:${q?.claudeWeeklyResetMs ?? ''}`;
-      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${spSig}|${projSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
+      const idleGuardSig = idleCacheGuard?.atRisk ? `1:${idleCacheGuard.idleMin || 0}` : '0';
+      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${chatUxBoost ? 1 : 0}|${idleGuardSig}|${spSig}|${projSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
       if (sig === lastSig) return;
 
       try {
@@ -1780,6 +1800,7 @@ export function createMonitorHandlers({
         quotaQueryEnabled: curPrefs.quotaQueryEnabled !== false,
         language: curPrefs.language,
         accountsAutoSwitchEnabled: curAutoSwitchEnabled,
+        chatUxBoost: Boolean(curPrefs.boost?.chatUxBoost === true),
         savedAtMs: Date.now(),
       };
     }
@@ -1803,6 +1824,12 @@ export function createMonitorHandlers({
     }
     if (!policy.blockHostInject && (savedTargetProfile?.language === 'zh-CN' || savedTargetProfile?.language === 'en')) {
       prefsPatch.language = savedTargetProfile.language;
+    }
+    const curBoostNorm = normalizeBoostConfig(curPrefs.boost);
+    if (policy.blockHostInject && curBoostNorm.chatUxBoost) {
+      prefsPatch.boost = { ...curBoostNorm, chatUxBoost: false };
+    } else if (!policy.blockHostInject && typeof savedTargetProfile?.chatUxBoost === 'boolean') {
+      prefsPatch.boost = { ...curBoostNorm, chatUxBoost: savedTargetProfile.chatUxBoost };
     }
     const updatedPrefs = await store.updatePrefs(prefsPatch);
 
@@ -1962,6 +1989,10 @@ export function createMonitorHandlers({
       antiBanLevel: policy.level,
       antiBanPolicy: policy,
       restoredProfile: Boolean(savedTargetProfile),
+      boost: {
+        ...normalizeBoostConfig(updatedPrefs.boost),
+        ...(policy.blockHostInject ? { chatUxBoost: false } : {}),
+      },
       language: updatedPrefs.language,
       quotaQueryEnabled,
       quotaCompliance,
@@ -2030,7 +2061,15 @@ export function createMonitorHandlers({
   let deferredBoostTimer = null;
 
   async function commitBoostConfig(nextBoost) {
-    const updatedPrefs = await store.updatePrefs({ boost: nextBoost });
+    const curForPolicy = await store.getPrefs();
+    const policy = getAntiBanPolicy(curForPolicy);
+    const sanitizedBoost = normalizeBoostConfig(nextBoost);
+    if (policy.blockHostInject) {
+      for (const k of HOST_INJECT_BOOST_KEYS) {
+        sanitizedBoost[k] = false;
+      }
+    }
+    const updatedPrefs = await store.updatePrefs({ boost: sanitizedBoost });
     const [rulesRes, hooksRes] = await Promise.all([
       syncBoostRules(resolvedPaths, updatedPrefs.boost).catch(() => ({
         ok: false,
@@ -2042,6 +2081,7 @@ export function createMonitorHandlers({
       })),
     ]);
     quotaAutoResume?.onConfigChanged?.(updatedPrefs.boost);
+    void hud.refreshFromDb?.({ forceWrite: true }).catch(() => {});
     return {
       ok: true,
       boost: updatedPrefs.boost,
@@ -2125,6 +2165,7 @@ export function createMonitorHandlers({
       return { ...committed, flushed: true };
     }
 
+    const boostPolicy = getAntiBanPolicy(current);
     const baseBoost =
       data.defer === true && pendingDeferredBoost?.boost
         ? normalizeBoostConfig(pendingDeferredBoost.boost)
@@ -2133,10 +2174,13 @@ export function createMonitorHandlers({
     if (typeof data.all === 'boolean') {
       patch = {};
       for (const k of BOOST_KEYS) {
-        patch[k] = data.all;
+        patch[k] = boostPolicy.blockHostInject && HOST_INJECT_BOOST_KEYS.includes(k) ? false : data.all;
       }
     } else {
       const src = data.boost && typeof data.boost === 'object' ? data.boost : data;
+      if (boostPolicy.blockHostInject && HOST_INJECT_BOOST_KEYS.some((k) => src[k] === true)) {
+        return antiBanBlock('对话快捷交互（宿主 DOM 注入）', boostPolicy);
+      }
       patch = { ...baseBoost };
       for (const k of BOOST_KEYS) {
         if (typeof src[k] === 'boolean') {
@@ -2211,6 +2255,28 @@ export function createMonitorHandlers({
       eventsFile: resolvedPaths.sessionHandoffEventsFile,
       hooksFile: resolvedPaths.hooksFile,
       enabled: Boolean(prefs?.boost?.sessionHandoff),
+    });
+  });
+
+  register('GET', '/api/boost/sandbox-memory-status', async () => {
+    const prefs = await store.getPrefs();
+    return readSandboxMemoryStatus({
+      memoryFile: resolvedPaths.sandboxMemoryFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.sandboxMemory),
+    });
+  });
+
+  register('POST', '/api/boost/sandbox-memory-clear', async () => {
+    return clearSandboxMemoryFile(resolvedPaths.sandboxMemoryFile);
+  });
+
+  register('GET', '/api/boost/nested-rules-status', async () => {
+    const prefs = await store.getPrefs();
+    return readNestedRulesStatus({
+      stateFile: resolvedPaths.nestedRulesStateFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.nestedRules),
     });
   });
 
@@ -2660,7 +2726,10 @@ export function createMonitorHandlers({
       antiBanLevel,
       antiBanPolicy,
       liteMode: Boolean(prefs.liteMode),
-      boost: normalizeBoostConfig(prefs.boost),
+      boost: {
+        ...normalizeBoostConfig(prefs.boost),
+        ...(antiBanPolicy.blockHostInject ? { chatUxBoost: false } : {}),
+      },
       proxy,
       proxyStatus,
       geminiNet: sanitizePublicGeminiNetConfig(prefs.geminiNet),

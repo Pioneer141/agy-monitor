@@ -1189,6 +1189,25 @@ export function createOtherHub({
         const histTxt = hist?.trimmedMeanMs ? `${hist.trimmedMeanMs}ms (${hist.sampleCount}次)` : "暂无样本";
         addStat("历史真实首字", histTxt);
 
+        const geo = ck.exitGeo;
+        if (geo && typeof geo === "object") {
+          const coloSuffix = geo.colo ? ` (${geo.colo})` : "";
+          const geoTxt = geo.ok ? `${geo.label || geo.loc}${coloSuffix}` : (geo.label || "未识别");
+          const geoTone = geo.severity === "good" ? "good" : geo.severity === "warn" ? "warn" : "";
+          addStat("出口地区(防送中)", geoTxt, geoTone);
+        }
+
+        const sec = ck.secondaryEndpoint;
+        if (sec && typeof sec === "object") {
+          const primaryOk = (ck.h2?.okCount || 0) > 0 || (ck.h1?.okCount || 0) > 0;
+          const dualTxt = primaryOk && sec.ok
+            ? `双端点通${sec.coldTtfbMs ? ` (${sec.coldTtfbMs}ms)` : ""}`
+            : sec.ok
+              ? "仅副端点通"
+              : "副端点异常";
+          addStat("双端点校验", dualTxt, primaryOk && sec.ok ? "good" : "warn");
+        }
+
         const cmp = state.geminiComparison;
         if (cmp && cmp.h2Cold && cmp.h2Cold.deltaMs !== 0) {
           const sign = cmp.h2Cold.deltaMs > 0 ? "+" : "";
@@ -1204,7 +1223,7 @@ export function createOtherHub({
         if (recs.length > 0) {
           const recWrap = document.createElement("div");
           recWrap.className = "other-gnet-recs";
-          for (const r of recs.slice(0, 4)) {
+          for (const r of recs.slice(0, 5)) {
             const line = document.createElement("div");
             line.className = `other-gnet-rec is-${r.level || "tip"}`;
             line.textContent = `• ${r.text}`;
@@ -1315,7 +1334,7 @@ export function createOtherHub({
         const top = (res.benchmark?.results || [])
           .filter((x) => x.ok)
           .slice(0, 3)
-          .map((x, idx) => `${idx + 1}. ${x.name}: ${x.meanMs}ms (${x.successRate}%)`)
+          .map((x, idx) => `${idx + 1}. ${x.name}: ${x.meanMs}ms (${x.successRate}%)${x.geoWarning ? " [地区风控]" : ""}`)
           .join("\n");
         const statusLine = res.switched
           ? `已切换独立组 [${res.selectedGroup.name}] → ${res.switchedTo}`

@@ -371,6 +371,19 @@
               <div class="telemetry-sub" id="telemetryUpstreamSub">--</div>
             </div>
           </div>
+
+          <!-- 长上下文闲置缓存过期防护条（零侵入，全防封档位可用） -->
+          <div class="idle-cache-guard-bar" id="idleCacheGuardBanner" role="status" aria-live="polite" hidden>
+            <div class="idle-cache-guard-msg">
+              <span class="idle-cache-guard-dot" aria-hidden="true"></span>
+              <span class="idle-cache-guard-text" id="idleCacheGuardText"></span>
+            </div>
+            <div class="idle-cache-guard-actions">
+              <button class="idle-cache-btn is-primary" id="idleCacheCompactBtn" type="button">复制 /compact</button>
+              <button class="idle-cache-btn" id="idleCacheHandoffBtn" type="button">跨窗接力</button>
+              <button class="idle-cache-dismiss" id="idleCacheDismissBtn" type="button" aria-label="暂时忽略">×</button>
+            </div>
+          </div>
         </div>
 
         <!-- 掌握面板：视图 1 总览（顶部进程条 + 总结模型行 + 总进度 + 主次协作网） / 视图 2 点击 Agent 进入的 Codex 式内容历程 -->
@@ -1247,7 +1260,7 @@
             <div class="other-card-head">
               <div class="other-card-title-group">
                 <span class="other-card-title">Gemini 网络优化</span>
-                <span class="other-card-sub">三轮体检、隧道预热保活与独立 AI 组分流</span>
+                <span class="other-card-sub">三轮体检、防送中双端点校验、隧道保活与独立 AI 分流</span>
               </div>
               <span class="other-status-pill is-muted" id="otherGeminiNetBadge">跟随设置</span>
             </div>
@@ -1579,7 +1592,7 @@
           <div class="boost-toolbar">
             <div class="boost-toolbar-left">
               <span class="boost-toolbar-title">增强</span>
-              <span class="other-status-pill is-on" id="boostCountBadge">6/9</span>
+              <span class="other-status-pill is-on" id="boostCountBadge">6/12</span>
             </div>
             <div class="boost-toolbar-actions">
               <button class="theme-pill-btn is-primary" id="boostEnableAllBtn" type="button">全部启用</button>
@@ -1835,6 +1848,94 @@
                       data-boost-toggle="quotaAutoResume"
                       aria-checked="false"
                       aria-label="启用额度重置续跑"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row" role="listitem" data-boost-row="sandboxMemory">
+                <div class="boost-row-text">
+                  <div class="boost-row-badges">
+                    <span class="boost-row-title">沙盒防撞墙</span>
+                    <span class="boost-risk-tag is-safe">全档可用</span>
+                  </div>
+                  <span class="boost-row-desc">记住沙盒与低权限报错命令，防重复撞墙</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="sandboxMemory"
+                    aria-label="查看「沙盒防撞墙」介绍"
+                    title="移入预览，点击查看记录状态与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleSandboxMemory"
+                      data-boost-toggle="sandboxMemory"
+                      aria-checked="false"
+                      aria-label="启用沙盒防撞墙"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row" role="listitem" data-boost-row="nestedRules">
+                <div class="boost-row-text">
+                  <div class="boost-row-badges">
+                    <span class="boost-row-title">子目录规则</span>
+                    <span class="boost-risk-tag is-safe">全档可用</span>
+                  </div>
+                  <span class="boost-row-desc">读写子目录时按需加载对应 AGENTS.md</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="nestedRules"
+                    aria-label="查看「子目录规则」介绍"
+                    title="移入预览，点击查看按需加载状态与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleNestedRules"
+                      data-boost-toggle="nestedRules"
+                      aria-checked="false"
+                      aria-label="启用子目录规则自动加载"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row is-antiban-locked" role="listitem" data-boost-row="chatUxBoost">
+                <div class="boost-row-text">
+                  <div class="boost-row-badges">
+                    <span class="boost-row-title">对话快捷交互</span>
+                    <span class="boost-risk-tag is-medium">中危注入</span>
+                  </div>
+                  <span class="boost-row-desc">公式洁净复制、一键继续与双击 Esc 停止</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="chatUxBoost"
+                    aria-label="查看「对话快捷交互」介绍"
+                    title="移入预览，点击查看防封分级与详情"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleChatUxBoost"
+                      data-boost-toggle="chatUxBoost"
+                      aria-checked="false"
+                      aria-label="启用对话快捷交互"
+                      disabled
                     />
                     <span class="other-switch-slider" aria-hidden="true"></span>
                   </label>

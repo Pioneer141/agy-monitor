@@ -488,6 +488,12 @@ function buildNormalizedHudPayload(
         ? clampInt(hudPayload.cacheHitPct, 0, 100, 0)
         : null,
     upstreamModelId: typeof hudPayload?.upstreamModelId === 'string' ? hudPayload.upstreamModelId : '',
+    agentState: typeof hudPayload?.agentState === 'string' ? hudPayload.agentState : 'idle',
+    chatUxBoost: Boolean(hudPayload?.chatUxBoost === true),
+    idleCacheGuard:
+      hudPayload?.idleCacheGuard && typeof hudPayload.idleCacheGuard === 'object'
+        ? hudPayload.idleCacheGuard
+        : null,
     quota: hudPayload?.quotaQueryEnabled === false
       ? null
       : (hudPayload?.quota && typeof hudPayload.quota === 'object' ? hudPayload.quota : null),

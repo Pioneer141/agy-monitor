@@ -606,6 +606,9 @@ export function mountMonitorApp() {
       if (payload?.themeState && typeof payload.themeState === "object") {
         state.preferences.themeState = payload.themeState;
       }
+      if (payload?.boost && typeof payload.boost === "object") {
+        state.preferences.boost = payload.boost;
+      }
     }
     if (typeof document !== "undefined" && document.body) {
       document.body.classList.toggle("is-antiban-mode", policy.enabled);
@@ -613,6 +616,14 @@ export function mountMonitorApp() {
     }
     components.otherHub?.setAntiBanLevel?.(policy.level);
     components.themeStudio?.setAntiBanMode?.(policy.blockHostInject);
+    components.boostHub?.setAntiBanMode?.(policy.blockHostInject);
+    if (payload?.boost && typeof payload.boost === "object") {
+      components.boostHub?.updateFromPreferences?.({
+        ...(state.preferences || {}),
+        boost: payload.boost,
+        antiBanPolicy: policy,
+      });
+    }
     components.accountsHub?.setAntiBanMode?.(policy.blockAccounts);
     if (payload?.themeState) {
       components.themeStudio?.applyThemeState?.(payload.themeState);
@@ -658,6 +669,7 @@ export function mountMonitorApp() {
       components.themeStudio?.update(prefs);
       components.themeStudio?.setAntiBanMode?.(abPolicy.blockHostInject);
       components.modelAndPrompt?.update(prefs);
+      components.boostHub?.setAntiBanMode?.(abPolicy.blockHostInject);
       components.boostHub?.updateFromPreferences?.(prefs);
       components.otherHub?.updateFromPreferences?.(prefs);
       components.accountsHub?.setAntiBanMode?.(abPolicy.blockAccounts);
@@ -669,6 +681,12 @@ export function mountMonitorApp() {
         activeConvId: dispId,
         activeConvTitle: findSessionTitle(state.snapshot?.sessionsHub, dispId),
         followLatest: state.followLatest,
+        contextOptEnabled: prefs?.boost?.contextOpt !== false,
+        isActiveSession: Boolean(
+          dispId &&
+            Array.isArray(state.snapshot?.sessionsHub?.active) &&
+            state.snapshot.sessionsHub.active.some((s) => s && s.id === dispId)
+        ),
       });
       if (prefs.windowCap) {
         components.contextPie?.update(state.snapshot?.contextPie, prefs.windowCap, {
@@ -773,6 +791,12 @@ export function mountMonitorApp() {
           activeConvId: nextConvId,
           activeConvTitle: findSessionTitle(data.sessionsHub, nextConvId),
           followLatest: state.followLatest,
+          contextOptEnabled: state.preferences?.boost?.contextOpt !== false,
+          isActiveSession: Boolean(
+            nextConvId &&
+              Array.isArray(data.sessionsHub?.active) &&
+              data.sessionsHub.active.some((s) => s && s.id === nextConvId)
+          ),
         });
         mountedExtensions.forEach((ext) => ext?.onSnapshot?.(data));
         state.snapshot = data;
@@ -902,6 +926,7 @@ export function mountMonitorApp() {
 
   components.runtimeBar = createRuntimeBar({
     t: translator,
+    onToast: showToast,
   });
 
   components.masteryHub = createMasteryHub({
@@ -921,11 +946,26 @@ export function mountMonitorApp() {
 
   components.boostHub = createBoostHub({
     apiFetch,
-    onBoostChange: (_nextBoost, res) => {
+    onBoostChange: (nextBoost, res) => {
+      if (state.preferences && nextBoost && typeof nextBoost === "object") {
+        state.preferences.boost = { ...nextBoost };
+      }
       if (typeof res?.rulesTokens === "number") {
         state.configuredRulesTokens = res.rulesTokens;
         components.contextPie?.setConfiguredRulesTokens?.(res.rulesTokens);
       }
+      const dispId = state.displayConvId || state.snapshot?.activeConvId || state.lockedConvId || "";
+      components.runtimeBar?.update(state.snapshot?.runtimeTelemetry, {
+        activeConvId: dispId,
+        activeConvTitle: findSessionTitle(state.snapshot?.sessionsHub, dispId),
+        followLatest: state.followLatest,
+        contextOptEnabled: nextBoost?.contextOpt !== false,
+        isActiveSession: Boolean(
+          dispId &&
+            Array.isArray(state.snapshot?.sessionsHub?.active) &&
+            state.snapshot.sessionsHub.active.some((s) => s && s.id === dispId)
+        ),
+      });
     },
     onToast: showToast,
   });

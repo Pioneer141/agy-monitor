@@ -39,5 +39,49 @@
         "timeout": 5
       }
     ]
+  },
+  "agy-sandbox-memory": {
+    "enabled": false,
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/sandbox_memory_hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sandbox_memory_hook.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "agy-nested-rules": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|mcp_agy-monitor_boost_mcp_boost_apply_edits|mcp_agy-monitor_boost_mcp_boost_batch_search|mcp_agy-monitor_boost_mcp_boost_read_delta",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/nested_rules_hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/nested_rules_hook.mjs",
+        "timeout": 5
+      }
+    ]
   }
 }

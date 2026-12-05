@@ -49,10 +49,46 @@ function renderSubSegments(el, segments) {
   el.title = fullText;
 }
 
+async function copyTextFallback(text) {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body?.appendChild?.(ta);
+      ta.select?.();
+      const ok = Boolean(document.execCommand?.("copy"));
+      ta.remove?.();
+      return ok;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function formatTokensCompact(tokens) {
+  const n = Math.max(0, Number(tokens) || 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
+
 /**
- * Mounts the 2-column runtime telemetry bar onto #runtimeTelemetryRow DOM nodes.
+ * Mounts the 2-column runtime telemetry bar onto #runtimeTelemetryRow DOM nodes
+ * plus the zero-invasive #idleCacheGuardBanner for long-idle large contexts.
  */
-export function createRuntimeBar({ t } = {}) {
+export function createRuntimeBar({ t, onToast } = {}) {
   const speedDot = document.getElementById("telemetrySpeedDot");
   const speedNumEl = document.getElementById("telemetrySpeedNum");
   const speedSubEl = document.getElementById("telemetrySpeedSub");
@@ -61,9 +97,17 @@ export function createRuntimeBar({ t } = {}) {
   const upstreamModelEl = document.getElementById("telemetryUpstreamModel");
   const upstreamSubEl = document.getElementById("telemetryUpstreamSub");
 
+  const idleBannerEl = document.getElementById("idleCacheGuardBanner");
+  const idleTextEl = document.getElementById("idleCacheGuardText");
+  const idleCompactBtn = document.getElementById("idleCacheCompactBtn");
+  const idleHandoffBtn = document.getElementById("idleCacheHandoffBtn");
+  const idleDismissBtn = document.getElementById("idleCacheDismissBtn");
+
   let translator = t;
   let lastTelemetry = null;
   let lastContext = {};
+  let dismissedKey = "";
+  const cleanups = [];
 
   const tr = (key, zh, en, vars) => translate(translator, key, zh, en, vars);
 
@@ -203,9 +247,84 @@ export function createRuntimeBar({ t } = {}) {
     }
   };
 
+  const renderIdleCacheGuard = (telemetry, contextInfo) => {
+    if (!idleBannerEl) return;
+    const guard = telemetry?.idleCacheGuard;
+    const contextOptEnabled = contextInfo?.contextOptEnabled !== false;
+    const isRunning = Boolean(contextInfo?.isActiveSession);
+    const convId = String(guard?.convId || contextInfo?.activeConvId || "");
+    const stepMs = Number(telemetry?.latestStepAtMs || 0);
+    const key = `${convId}|${stepMs}`;
+    const shouldShow = Boolean(
+      contextOptEnabled &&
+      !isRunning &&
+      guard &&
+      guard.atRisk &&
+      key !== dismissedKey
+    );
+    idleBannerEl.hidden = !shouldShow;
+    if (!shouldShow) return;
+    const tokLabel = formatTokensCompact(guard.contextTokens);
+    const mins = Math.max(1, Number(guard.idleMin) || 10);
+    if (idleTextEl) {
+      idleTextEl.textContent = tr(
+        "runtime.idleCacheRiskText",
+        "长上下文（{tokens}）已闲置 {min} 分钟，提示缓存可能已过期，续问前建议先压缩或跨窗接力",
+        "Large context ({tokens}) idle {min}m — prompt cache may have expired; compact or hand off first",
+        { tokens: tokLabel, min: mins }
+      );
+    }
+    if (idleHandoffBtn) {
+      idleHandoffBtn.hidden = !convId;
+    }
+  };
+
+  if (idleCompactBtn) {
+    const onCompactClick = async () => {
+      const ok = await copyTextFallback("/compact");
+      onToast?.(
+        ok
+          ? tr("runtime.toastCopiedCompact", "已复制 /compact，发给 AI 即可安全压缩当前会话", "Copied /compact")
+          : tr("runtime.toastCopyFailed", "复制失败，请手动输入 /compact", "Copy failed"),
+        ok ? "success" : "error"
+      );
+    };
+    idleCompactBtn.addEventListener("click", onCompactClick);
+    cleanups.push(() => idleCompactBtn.removeEventListener("click", onCompactClick));
+  }
+
+  if (idleHandoffBtn) {
+    const onHandoffClick = async () => {
+      const convId = String(lastTelemetry?.idleCacheGuard?.convId || lastContext?.activeConvId || "").trim();
+      if (!convId) return;
+      const prompt = `请用 boost_read_session 接力会话 ${convId}，继续未完成任务。`;
+      const ok = await copyTextFallback(prompt);
+      onToast?.(
+        ok
+          ? tr("runtime.toastCopiedHandoff", "已复制跨窗接力指令，新建会话粘贴即可无缝续跑", "Copied session handoff prompt")
+          : tr("runtime.toastCopyFailed", "复制失败，请手动复制会话 ID", "Copy failed"),
+        ok ? "success" : "error"
+      );
+    };
+    idleHandoffBtn.addEventListener("click", onHandoffClick);
+    cleanups.push(() => idleHandoffBtn.removeEventListener("click", onHandoffClick));
+  }
+
+  if (idleDismissBtn) {
+    const onDismissClick = () => {
+      const convId = String(lastTelemetry?.idleCacheGuard?.convId || lastContext?.activeConvId || "");
+      const stepMs = Number(lastTelemetry?.latestStepAtMs || 0);
+      dismissedKey = `${convId}|${stepMs}`;
+      if (idleBannerEl) idleBannerEl.hidden = true;
+    };
+    idleDismissBtn.addEventListener("click", onDismissClick);
+    cleanups.push(() => idleDismissBtn.removeEventListener("click", onDismissClick));
+  }
+
   const renderAll = () => {
     renderSpeed(lastTelemetry, lastContext);
     renderUpstream(lastTelemetry);
+    renderIdleCacheGuard(lastTelemetry, lastContext);
   };
 
   renderAll();
@@ -224,6 +343,8 @@ export function createRuntimeBar({ t } = {}) {
       translator = nextT;
       renderAll();
     },
-    destroy() {},
+    destroy() {
+      cleanups.forEach((fn) => fn());
+    },
   };
 }

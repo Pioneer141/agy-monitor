@@ -47,7 +47,7 @@ function loadRawFs() {
 
 const { fs, fsp } = loadRawFs();
 
-export const NATIVE_HUD_VERSION = '2.4.1';
+export const NATIVE_HUD_VERSION = '2.5.0';
 export const NATIVE_HUD_HEARTBEAT_TTL_MS = 14_000;
 export const HOST_WALLPAPER_STYLE_ID = 'agy-monitor-cdp-theme';
 export const HOST_COMPOSER_STYLE_ID = 'agy-monitor-composer-style';
@@ -3201,7 +3201,12 @@ export function buildNativeHudRendererScript() {
     '.m-model { font-size: 11px; color: var(--hud-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 112px; }',
     '.empty-pill { display: none; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; border: 1px solid var(--hud-border); background: var(--hud-bg); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); color: var(--hud-muted); font-size: 12px; cursor: pointer; flex-shrink: 0; }',
     '.empty-pill:hover { background: var(--hud-bg-hover); border-color: var(--hud-border-hover); color: var(--hud-text); }',
+    '.ring-pill[data-cache-stale="1"] { border-color: rgba(233, 147, 21, 0.72); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(233, 147, 21, 0.25); }',
+    '.ux-continue-pill { display: none; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--hud-accent) 44%, var(--hud-border)); background: color-mix(in srgb, var(--hud-accent) 16%, var(--hud-bg)); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10); color: var(--hud-text); font-size: 10.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease; }',
+    '.ux-continue-pill:hover { background: color-mix(in srgb, var(--hud-accent) 28%, var(--hud-bg-hover)); border-color: var(--hud-accent); }',
+    '.ux-continue-pill[disabled] { opacity: 0.52; cursor: default; }',
     '</style>',
+    '<button type="button" class="ux-continue-pill" id="continuePill" title="一键发送 continue 继续未完成任务" aria-label="继续对话">继续 ▶</button>',
     '<button type="button" class="ring-pill" id="ringPill" aria-label="点击选择底部显示项">',
       '<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">',
         '<circle cx="8" cy="8" r="6" fill="none" stroke="var(--hud-track)" stroke-width="2"></circle>',
@@ -3283,6 +3288,7 @@ export function buildNativeHudRendererScript() {
 
   var $ = function (id) { return shadow.getElementById(id); };
   var $p = function (id) { return portalShadow.getElementById(id); };
+  var continuePill = $('continuePill');
   var ringPill = $('ringPill');
   var ringArc = $('ringArc');
   var ringPct = $('ringPct');
@@ -3564,7 +3570,15 @@ export function buildNativeHudRendererScript() {
     var quotaGloballyEnabled = !(state.data && state.data.quotaQueryEnabled === false);
     var showQuota = quotaGloballyEnabled && Boolean(disp.showQuota) && !(fw > 0 && fw < 290);
     var wantMeta = Boolean(disp.showSpeed || disp.showCacheHit || disp.showModel);
+    var showContinue = Boolean(
+      isChatUxBoostEnabled() &&
+      detectRouteConvId() &&
+      !(state.data && state.data.agentState === 'running') &&
+      !findHostStopButton() &&
+      !(fw > 0 && fw < 360)
+    );
 
+    var continueW = showContinue ? 58 : 0;
     var ringW = showContext ? 23 : 0;
     var quotaW = 0;
     if (showQuota) {
@@ -3576,8 +3590,8 @@ export function buildNativeHudRendererScript() {
         quotaW = 48;
       }
     }
-    var gapBudget = (showContext ? 4 : 0) + (showQuota ? 4 : 0);
-    var metaBudget = Math.max(0, Math.floor(hudBudget - ringW - quotaW - gapBudget));
+    var gapBudget = (showContinue ? 4 : 0) + (showContext ? 4 : 0) + (showQuota ? 4 : 0);
+    var metaBudget = Math.max(0, Math.floor(hudBudget - continueW - ringW - quotaW - gapBudget));
 
     // Progressively fold ONLY the middle metaPill segments via smooth 1fr <-> 0fr grid transitions!
     var collapseMeta = !wantMeta || metaBudget < 74;
@@ -3590,9 +3604,10 @@ export function buildNativeHudRendererScript() {
     );
     var anyVisibleMeta = showSpeed || showCache || showModel;
 
+    if (continuePill) continuePill.style.display = showContinue ? 'inline-flex' : 'none';
     ringPill.style.display = showContext ? 'inline-flex' : 'none';
     quotaPill.style.display = showQuota ? 'inline-flex' : 'none';
-    emptyPill.style.display = (showContext || wantMeta || showQuota) ? 'none' : 'inline-flex';
+    emptyPill.style.display = (showContext || wantMeta || showQuota || showContinue) ? 'none' : 'inline-flex';
 
     // Permanently disabled items (unchecked in popover) are display:none; enabled items animate smoothly via data-off!
     mSpeedSeg.style.display = disp.showSpeed ? 'inline-grid' : 'none';
@@ -3692,6 +3707,9 @@ export function buildNativeHudRendererScript() {
       d.showContext ? 1 : 0,
       d.showQuota ? 1 : 0,
       d.showOverviewCard !== false ? 1 : 0,
+      isChatUxBoostEnabled() ? 1 : 0,
+      (state.data && state.data.agentState) || '',
+      (state.data && state.data.idleCacheGuard && state.data.idleCacheGuard.atRisk) ? (state.data.idleCacheGuard.idleMin || 1) : 0,
       Math.round(state.lastCardWidth || 0),
       host.isConnected ? 1 : 0,
       overviewHost.isConnected ? 1 : 0
@@ -3728,7 +3746,12 @@ export function buildNativeHudRendererScript() {
     ringArc.setAttribute('stroke-dashoffset', offset.toFixed(2));
     ringArc.style.opacity = rawPct > 0 ? '1' : '0';
     ringPct.textContent = rawPct + '%';
-    ringTip.textContent = fmtTokK(m.totalUsed) + ' / ' + fmtTokK(m.windowCap) + ' (' + rawPct + '%)';
+    var icg = state.data && state.data.idleCacheGuard;
+    var cacheStale = Boolean(icg && icg.atRisk && (!icg.convId || !detectRouteConvId() || icg.convId === detectRouteConvId()));
+    ringPill.setAttribute('data-cache-stale', cacheStale ? '1' : '0');
+    ringTip.textContent =
+      fmtTokK(m.totalUsed) + ' / ' + fmtTokK(m.windowCap) + ' (' + rawPct + '%)' +
+      (cacheStale ? (' · 闲置 ' + Math.max(1, Number(icg.idleMin) || 10) + 'm 缓存或已过期') : '');
 
     if (typeof m.tokPerSec === 'number' && m.tokPerSec > 0) {
       mSpeed.textContent = (m.tokPerSec >= 100 ? Math.round(m.tokPerSec) : m.tokPerSec.toFixed(1)) + ' tok/s';
@@ -4068,13 +4091,207 @@ export function buildNativeHudRendererScript() {
     positionGuide();
   });
 
+  // chatUxBoost (Medium-Risk Host DOM Enhancer): LaTeX Copy Cleaner, Double-Esc Stop, Quick Continue
+  var lastUxEscAtMs = 0;
+  var continueSendBusy = false;
+  var STOP_BTN_RE = /\\bstop\\b|\\bcancel\\b|\\babort\\b|停止|中止|终止/i;
+  var SEND_BTN_RE = /\\bsend\\b|\\bsubmit\\b|发送/i;
+
+  function isChatUxBoostEnabled() {
+    return Boolean(state.data && state.data.chatUxBoost === true);
+  }
+
+  function findHostStopButton() {
+    try {
+      var scope =
+        (observedFooter && observedFooter.closest && observedFooter.closest('.surface-composer-card')) ||
+        document.querySelector('.surface-composer-card') ||
+        document;
+      var btns = scope.querySelectorAll('button');
+      for (var bi = 0; bi < btns.length; bi++) {
+        var b = btns[bi];
+        if (!b || b.offsetParent === null || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+        if (b.closest && b.closest('#' + HOST_ID)) continue;
+        var label = (
+          (b.getAttribute('aria-label') || '') + ' ' +
+          (b.getAttribute('title') || '') + ' ' +
+          (b.getAttribute('data-testid') || '') + ' ' +
+          (b.textContent || '')
+        ).trim();
+        if (STOP_BTN_RE.test(label)) return b;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function findHostSendButton() {
+    try {
+      var scope =
+        (observedFooter && observedFooter.closest && observedFooter.closest('.surface-composer-card')) ||
+        document.querySelector('.surface-composer-card') ||
+        observedFooter ||
+        document;
+      var btns = scope.querySelectorAll('button');
+      for (var bi = btns.length - 1; bi >= 0; bi--) {
+        var b = btns[bi];
+        if (!b || b.offsetParent === null || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+        if (b.closest && b.closest('#' + HOST_ID)) continue;
+        var label = (
+          (b.getAttribute('aria-label') || '') + ' ' +
+          (b.getAttribute('title') || '') + ' ' +
+          (b.getAttribute('data-testid') || '') + ' ' +
+          (b.textContent || '')
+        ).trim();
+        if (STOP_BTN_RE.test(label)) continue;
+        if (b.type === 'submit' || SEND_BTN_RE.test(label)) return b;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function triggerQuickContinue() {
+    if (state.disposed || continueSendBusy || !isChatUxBoostEnabled()) return;
+    if (findHostStopButton()) return;
+    var ed =
+      document.getElementById('antigravity.agentSidePanelInputBox') ||
+      document.querySelector('.surface-composer-card [contenteditable="true"]');
+    if (!ed || !ed.isConnected) return;
+    var existing = (ed.innerText || ed.textContent || '').replace(/\\u200b/g, '').trim();
+    continueSendBusy = true;
+    if (continuePill) continuePill.disabled = true;
+    try {
+      if (!existing) {
+        insertTextIntoComposerEditor(ed, 'continue');
+      } else {
+        ed.focus();
+      }
+      setTimeout(function () {
+        try {
+          var sendBtn = findHostSendButton();
+          if (sendBtn) {
+            sendBtn.click();
+          } else if (ed && ed.isConnected) {
+            ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+          }
+        } catch (e) {}
+        setTimeout(function () {
+          continueSendBusy = false;
+          if (continuePill) continuePill.disabled = false;
+          applyLayout(state.lastCardWidth);
+        }, 1200);
+      }, 45);
+    } catch (e) {
+      continueSendBusy = false;
+      if (continuePill) continuePill.disabled = false;
+    }
+  }
+
+  function extractCleanKatexTextFromSelection(sel) {
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    var range = sel.getRangeAt(0);
+    var anc = range.commonAncestorContainer;
+    var ancEl = anc && anc.nodeType === 1 ? anc : (anc && anc.parentElement ? anc.parentElement : null);
+    if (ancEl && ancEl.closest && ancEl.closest('textarea, input, [contenteditable="true"]')) {
+      return null;
+    }
+    var frag = range.cloneContents();
+    var box = document.createElement('div');
+    box.appendChild(frag);
+    var hasKatexInFrag = Boolean(box.querySelector('.katex, .katex-display, annotation[encoding="application/x-tex"]'));
+    if (!hasKatexInFrag) {
+      var enclosingKatex = ancEl && ancEl.closest ? ancEl.closest('.katex-display, .katex') : null;
+      if (!enclosingKatex) return null;
+      var encAnn = enclosingKatex.querySelector('annotation[encoding="application/x-tex"]');
+      var encTex = encAnn ? String(encAnn.textContent || '').trim() : '';
+      if (!encTex) return null;
+      return enclosingKatex.classList.contains('katex-display') ? ('$$\\n' + encTex + '\\n$$') : ('$' + encTex + '$');
+    }
+    var displays = box.querySelectorAll('.katex-display');
+    for (var di = 0; di < displays.length; di++) {
+      var dNode = displays[di];
+      var dAnn = dNode.querySelector('annotation[encoding="application/x-tex"]');
+      var dTex = dAnn ? String(dAnn.textContent || '').trim() : '';
+      if (dTex && dNode.parentNode) {
+        dNode.parentNode.replaceChild(document.createTextNode('\\n$$\\n' + dTex + '\\n$$\\n'), dNode);
+      }
+    }
+    var inlines = box.querySelectorAll('.katex');
+    for (var ii = 0; ii < inlines.length; ii++) {
+      var iNode = inlines[ii];
+      var iAnn = iNode.querySelector('annotation[encoding="application/x-tex"]');
+      var iTex = iAnn ? String(iAnn.textContent || '').trim() : '';
+      if (iTex && iNode.parentNode) {
+        iNode.parentNode.replaceChild(document.createTextNode('$' + iTex + '$'), iNode);
+      }
+    }
+    // Remove any orphaned MathML nodes if partial selection cut across .katex
+    var leftoverMath = box.querySelectorAll('.katex-mathml');
+    for (var mi = 0; mi < leftoverMath.length; mi++) {
+      var lm = leftoverMath[mi];
+      var lmAnn = lm.querySelector('annotation[encoding="application/x-tex"]');
+      var lmTex = lmAnn ? String(lmAnn.textContent || '').trim() : '';
+      if (lm.parentNode) {
+        lm.parentNode.replaceChild(document.createTextNode(lmTex ? ('$' + lmTex + '$') : ''), lm);
+      }
+    }
+    var rawText = (box.textContent || '').replace(/\\r\\n?/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+    return rawText || null;
+  }
+
+  var onChatUxCopy = function (e) {
+    if (state.disposed || !isChatUxBoostEnabled() || !e || !e.clipboardData) return;
+    try {
+      var sel = window.getSelection && window.getSelection();
+      var cleaned = extractCleanKatexTextFromSelection(sel);
+      if (cleaned !== null) {
+        e.clipboardData.setData('text/plain', cleaned);
+        e.preventDefault();
+      }
+    } catch (err) {}
+  };
+
+  if (continuePill) {
+    continuePill.addEventListener('mousedown', onPillMouseDown);
+    continuePill.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerQuickContinue();
+    });
+  }
+
   var onDocClick = function (e) {
     if (!state.popoverOpen) return;
     var p = e.composedPath ? e.composedPath() : [];
     if (p.indexOf(host) < 0 && p.indexOf(portalHost) < 0) setPopoverOpen(false);
   };
   var onKeyDown = function (e) {
-    if (e.key === 'Escape' && state.popoverOpen) setPopoverOpen(false);
+    if (e.key === 'Escape' && state.popoverOpen) {
+      setPopoverOpen(false);
+      return;
+    }
+    if (e.key === 'Escape' && !e.repeat && isChatUxBoostEnabled()) {
+      try {
+        var openModal = document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-agy-composer-popup="1"]');
+        if (openModal) {
+          lastUxEscAtMs = 0;
+          return;
+        }
+        var stopBtn = findHostStopButton();
+        if (!stopBtn) {
+          lastUxEscAtMs = 0;
+          return;
+        }
+        var now = Date.now();
+        if (lastUxEscAtMs > 0 && now - lastUxEscAtMs <= 500) {
+          lastUxEscAtMs = 0;
+          e.preventDefault();
+          e.stopPropagation();
+          stopBtn.click();
+        } else {
+          lastUxEscAtMs = now;
+        }
+      } catch (err) {}
+    }
   };
   var onResize = function () {
     if (state.popoverOpen) positionPopover();
@@ -4083,6 +4300,7 @@ export function buildNativeHudRendererScript() {
   };
   document.addEventListener('mousedown', onDocClick, true);
   document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('copy', onChatUxCopy, true);
   window.addEventListener('resize', onResize);
 
   var isHudComposing = false;
@@ -4743,6 +4961,7 @@ export function buildNativeHudRendererScript() {
     document.removeEventListener('focusin', onComposerPopupInteract, true);
     document.removeEventListener('mousedown', onDocClick, true);
     document.removeEventListener('keydown', onKeyDown, true);
+    document.removeEventListener('copy', onChatUxCopy, true);
     window.removeEventListener('resize', onResize);
     cleanupProjectAgoBadges();
     clearComposerStyle();
@@ -5513,6 +5732,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         : 'default';
       const composerCss = getComposerCssText();
       const composerDraft = readFreshComposerDraft();
+      const chatUxBoost = Boolean(prefs?.boost?.chatUxBoost === true);
       payload = {
         activeConvId: telemetry.activeConvId || '',
         percent: Number(telemetry.percent) || 0,
@@ -5521,6 +5741,12 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         tokPerSec: typeof telemetry.tokPerSec === 'number' ? telemetry.tokPerSec : null,
         cacheHitPct: typeof telemetry.cacheHitPct === 'number' ? telemetry.cacheHitPct : null,
         upstreamModelId: telemetry.upstreamModelId || '',
+        agentState: typeof telemetry.agentState === 'string' ? telemetry.agentState : 'idle',
+        chatUxBoost,
+        idleCacheGuard:
+          telemetry.idleCacheGuard && typeof telemetry.idleCacheGuard === 'object'
+            ? telemetry.idleCacheGuard
+            : null,
         quotaQueryEnabled: telemetry.quotaQueryEnabled !== false,
         quota: telemetry.quotaQueryEnabled === false ? null : (telemetry.quota && typeof telemetry.quota === 'object' ? telemetry.quota : null),
         sessions: Array.isArray(telemetry.sessions) ? telemetry.sessions : [],

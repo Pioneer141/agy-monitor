@@ -55,6 +55,148 @@ const AI_GROUP_ALLOW_RE = /(?:^|[^a-z])(ai|gemini|google|openai|chatgpt|claude|b
 const FOREGROUND_GROUP_DENY_RE = /^(?:global|proxy|direct|reject|select|auto|fallback|url-test|节点选择|自动选择|故障转移|负载均衡|漏网之鱼|全球直连|全球拦截|流媒体|油管|奈飞|游戏|youtube|netflix|spotify|telegram|steam)$/i;
 const TUN_IFACE_RE = /(?:mihomo|clash|sing[-_]?box|wintun|utun|meta|verge|nekobox|v2ray|tun\d)/i;
 
+export const SECONDARY_GEMINI_HOST = 'generativelanguage.googleapis.com';
+const POLLUTED_GEO_CODES = new Set(['CN', 'HK', 'MO']);
+const RESTRICTED_GEO_CODES = new Set(['RU', 'BY', 'KP', 'IR', 'CU', 'SY']);
+const CLEAN_GEO_CODES = new Set([
+  'US', 'JP', 'SG', 'TW', 'KR', 'GB', 'DE', 'NL', 'FR', 'CA', 'AU', 'CH', 'IE', 'SE', 'FI', 'NO', 'DK', 'NZ',
+]);
+const POLLUTED_NODE_NAME_RE =
+  /(?:^|[\s\-_|[\]()【】])(?:hk|cn|mo|ru|hong\s*kong|macau|macao|china|russia)(?:$|[\s\-_|[\]()【】0-9])|香港|澳门|中国|回国|大陆|俄罗斯|🇭🇰|🇨🇳|🇲🇴|🇷🇺/i;
+
+export function classifyExitGeo(rawLoc) {
+  const loc = String(rawLoc || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(loc)) {
+    return { loc: '', risk: 'unknown', label: '未识别', severity: 'muted' };
+  }
+  if (POLLUTED_GEO_CODES.has(loc)) {
+    return { loc, risk: 'polluted', label: `${loc} · 疑似送中/不支持`, severity: 'warn' };
+  }
+  if (RESTRICTED_GEO_CODES.has(loc)) {
+    return { loc, risk: 'restricted', label: `${loc} · 受限地区`, severity: 'warn' };
+  }
+  if (CLEAN_GEO_CODES.has(loc)) {
+    return { loc, risk: 'clean', label: `${loc} · 洁净可用`, severity: 'good' };
+  }
+  return { loc, risk: 'other', label: `${loc} · 非主力区`, severity: 'tip' };
+}
+
+export function isPollutedGeoNodeName(nodeName) {
+  return POLLUTED_NODE_NAME_RE.test(String(nodeName || ''));
+}
+
+/**
+ * Zero-credential, zero-MITM exit region probe through the active proxy using Cloudflare's
+ * lightweight `/cdn-cgi/trace` endpoint. Returns ONLY country code (`loc`) and edge PoP (`colo`),
+ * never persisting or returning raw user IP addresses.
+ */
+export async function probeExitGeo({
+  proxyUrl = '',
+  timeoutMs = 4500,
+  openTunnel = openTunneledSocket,
+  traceHost = 'www.cloudflare.com',
+} = {}) {
+  const tStart = performance.now();
+  let rawSock = null;
+  let tlsSock = null;
+  try {
+    const tunnel = await openTunnel(proxyUrl, traceHost, 443, { timeoutMs });
+    rawSock = tunnel.socket;
+    tlsSock = await new Promise((resolve, reject) => {
+      let done = false;
+      const fail = (err) => {
+        if (done) return;
+        done = true;
+        reject(err);
+      };
+      const s = tls.connect({
+        socket: rawSock,
+        servername: traceHost,
+        ALPNProtocols: ['http/1.1'],
+        rejectUnauthorized: true,
+      });
+      s.setTimeout(timeoutMs, () => {
+        s.destroy();
+        fail(new Error('geo_tls_timeout'));
+      });
+      s.on('error', fail);
+      s.on('secureConnect', () => {
+        if (done) return;
+        done = true;
+        s.setTimeout(0);
+        resolve(s);
+      });
+    });
+
+    const body = await new Promise((resolve, reject) => {
+      let done = false;
+      let raw = '';
+      const tid = setTimeout(() => {
+        if (done) return;
+        done = true;
+        reject(new Error('geo_http_timeout'));
+      }, timeoutMs);
+      tid.unref?.();
+      tlsSock.on('data', (chunk) => {
+        if (raw.length < 16384) raw += chunk.toString('utf8');
+      });
+      tlsSock.once('error', (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(tid);
+        reject(err);
+      });
+      tlsSock.once('end', () => {
+        if (done) return;
+        done = true;
+        clearTimeout(tid);
+        const splitIdx = raw.indexOf('\r\n\r\n');
+        resolve(splitIdx !== -1 ? raw.slice(splitIdx + 4) : raw);
+      });
+      tlsSock.write(
+        `GET /cdn-cgi/trace HTTP/1.1\r\nHost: ${traceHost}\r\nUser-Agent: agy-monitor/net-check\r\nAccept: text/plain\r\nConnection: close\r\n\r\n`,
+      );
+    });
+
+    const fields = {};
+    for (const line of String(body || '').split(/\r?\n/)) {
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const k = line.slice(0, eq).trim().toLowerCase();
+      const v = line.slice(eq + 1).trim();
+      if (k === 'loc' || k === 'colo' || k === 'warp') {
+        fields[k] = v;
+      }
+    }
+    const geo = classifyExitGeo(fields.loc);
+    return {
+      ok: Boolean(geo.loc),
+      loc: geo.loc,
+      colo: fields.colo || '',
+      warp: fields.warp || '',
+      risk: geo.risk,
+      label: geo.label,
+      severity: geo.severity,
+      latencyMs: Number((performance.now() - tStart).toFixed(1)),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      loc: '',
+      colo: '',
+      warp: '',
+      risk: 'unknown',
+      label: '检测失败',
+      severity: 'muted',
+      error: err?.message || 'geo_probe_failed',
+      latencyMs: Number((performance.now() - tStart).toFixed(1)),
+    };
+  } finally {
+    try { tlsSock?.destroy(); } catch {}
+    try { rawSock?.destroy(); } catch {}
+  }
+}
+
 function clampInt(value, min, max, fallback) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -1016,6 +1158,7 @@ export async function benchmarkClashAiGroup({
           }
         }
         const stat = computeTrimmedMean(samples);
+        const geoWarning = isPollutedGeoNodeName(nodeName);
         return {
           name: nodeName,
           ok: samples.length > 0,
@@ -1024,6 +1167,7 @@ export async function benchmarkClashAiGroup({
           meanMs: stat.mean,
           jitterMs: stat.jitterMs,
           dropped: stat.dropped,
+          geoWarning,
         };
       }),
     );
@@ -1032,16 +1176,24 @@ export async function benchmarkClashAiGroup({
 
   results.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1;
+    if (Boolean(a.geoWarning) !== Boolean(b.geoWarning)) return a.geoWarning ? 1 : -1;
     if (a.successRate !== b.successRate) return b.successRate - a.successRate;
     return (a.meanMs ?? 99999) - (b.meanMs ?? 99999);
   });
 
+  const bestClean = results.find((r) => r.ok && !r.geoWarning && r.successRate >= 67);
+  const bestCleanAny = results.find((r) => r.ok && !r.geoWarning);
   return {
     ok: true,
     groupName,
     testedCount: results.length,
     results,
-    bestNode: results.find((r) => r.ok && r.successRate >= 67) || results.find((r) => r.ok) || null,
+    bestNode:
+      bestClean ||
+      bestCleanAny ||
+      results.find((r) => r.ok && r.successRate >= 67) ||
+      results.find((r) => r.ok) ||
+      null,
   };
 }
 
@@ -1154,10 +1306,12 @@ export async function runGeminiNetworkCheckup({
   warmKeeper = null,
   rounds = 3,
   probeFn = probeGeminiEndpointOnce,
+  probeGeoFn = probeExitGeo,
   inspectClashFn = inspectClashAiGroups,
   detectTunFn = detectLocalTunInterfaces,
   targetHost = DEFAULT_PROBE_HOST,
   targetPort = DEFAULT_PROBE_PORT,
+  secondaryHost = SECONDARY_GEMINI_HOST,
 } = {}) {
   const netCfg = normalizeGeminiNetConfig(geminiNetConfig);
   const effProxy = resolveEffectiveProxySpec(proxyConfig || { enabled: true, mode: 'auto', url: '' }, { fresh: true });
@@ -1185,8 +1339,44 @@ export async function runGeminiNetworkCheckup({
     };
   };
 
-  const h2 = await runRounds(['h2', 'http/1.1']);
-  const h1 = await runRounds(['http/1.1']);
+  const [h2, h1, secondaryRaw, exitGeoRaw] = await Promise.all([
+    runRounds(['h2', 'http/1.1']),
+    runRounds(['http/1.1']),
+    secondaryHost && secondaryHost !== targetHost
+      ? probeFn({
+          proxyUrl,
+          targetHost: secondaryHost,
+          targetPort: 443,
+          alpn: ['h2', 'http/1.1'],
+          timeoutMs: 6000,
+        }).catch((err) => ({ ok: false, error: err?.message || 'secondary_probe_failed' }))
+      : Promise.resolve(null),
+    typeof probeGeoFn === 'function'
+      ? probeGeoFn({ proxyUrl, timeoutMs: 4500 }).catch((err) => ({
+          ok: false,
+          loc: '',
+          risk: 'unknown',
+          label: '检测失败',
+          severity: 'muted',
+          error: err?.message || 'geo_probe_failed',
+        }))
+      : Promise.resolve({ ok: false, loc: '', risk: 'unknown', label: '未检测', severity: 'muted' }),
+  ]);
+
+  const secondaryEndpoint = secondaryRaw
+    ? {
+        host: secondaryHost,
+        ok: Boolean(secondaryRaw.ok),
+        proto: secondaryRaw.proto || '',
+        status: Number(secondaryRaw.status || 0),
+        coldTtfbMs:
+          typeof secondaryRaw.coldTtfbMs === 'number' && Number.isFinite(secondaryRaw.coldTtfbMs)
+            ? secondaryRaw.coldTtfbMs
+            : null,
+        error: secondaryRaw.ok ? '' : String(secondaryRaw.error || 'probe_failed'),
+      }
+    : null;
+  const exitGeo = exitGeoRaw && typeof exitGeoRaw === 'object' ? exitGeoRaw : { ok: false, loc: '', risk: 'unknown', label: '未检测', severity: 'muted' };
 
   let warmPoolSamples = [];
   if (warmKeeper && typeof warmKeeper.probeWarmHead === 'function' && warmKeeper.getStatus?.().active) {
@@ -1205,8 +1395,28 @@ export async function runGeminiNetworkCheckup({
 
   const historicalTtft = readHistoricalTtftBreakdown(cacheDbPath);
 
-  // Build actionable, honest diagnostics
+  // Build actionable, honest diagnostics (geo/pollution warnings placed first!)
   const recommendations = [];
+  if (exitGeo.risk === 'polluted') {
+    recommendations.push({
+      level: 'warn',
+      code: 'geo_polluted',
+      text: `检测到出口地区为 ${exitGeo.loc}（疑似送中/非支持区），即使延迟低也易触发 403、降级或限流，建议改用 US/JP/SG/TW 洁净节点。`,
+    });
+  } else if (exitGeo.risk === 'restricted') {
+    recommendations.push({
+      level: 'warn',
+      code: 'geo_restricted',
+      text: `检测到出口地区为 ${exitGeo.loc}（Google AI 受限地区），建议切换至 US/JP/SG 等支持地区节点。`,
+    });
+  }
+  if (secondaryEndpoint && !secondaryEndpoint.ok) {
+    recommendations.push({
+      level: 'warn',
+      code: 'secondary_endpoint_unreachable',
+      text: `双端点校验异常：${secondaryEndpoint.host} 不可达（${secondaryEndpoint.error || '超时'}），疑似分流遗漏或线路污染，可复制下方专属分流覆写。`,
+    });
+  }
   if (doubleProxyRisk) {
     recommendations.push({
       level: 'warn',
@@ -1270,6 +1480,8 @@ export async function runGeminiNetworkCheckup({
     },
     h2,
     h1,
+    secondaryEndpoint,
+    exitGeo,
     warmPool: {
       samples: warmPoolSamples,
       ...warmPool,

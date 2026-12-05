@@ -13,6 +13,18 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.7",
+    date: "2026-12-05",
+    title: "社区实战 5 项增强：沙盒防撞墙、子目录规则、对话快捷交互、缓存过期防踩坑与防送中双端点体检",
+    items: [
+      "【沙盒防撞墙（`sandboxMemory` · 全档零侵入）】新增官方 `PostToolUse` + `PreInvocation` 双阶段钩子（`hooks/sandbox_memory_hook.mjs`），自动识别 Windows 低权限 `0xC0000142` / `-1073741502` 与沙盒/ADB 权限拦截并按命令指纹去重记忆（上限 40 条、14 天 TTL，过滤纯读命令），下次执行前单次提示优先改走 `boost_run_checks` 或免沙盒；增强页 `?` 抽屉支持实时查看与一键清空。",
+      "【子目录规则（`nestedRules` · 全档零侵入）】新增官方 `PreToolUse`（只放行不拦截）+ `PreInvocation` 双阶段钩子（`hooks/nested_rules_hook.mjs`），读写深层模块时自动发现工作区根之下的 `AGENTS.md` / `GEMINI.md`（绝不重复加载根规则），经防提示词注入清洗与 3KB/文件、6KB/批预算裁剪后每会话仅一次性注入；`?` 抽屉可查当前会话已注入目录规则。",
+      "【对话快捷交互（`chatUxBoost` · 中危注入，按防封档位锁定/记忆）】原生 HUD 升级至 `2.5.0`：复制 KaTeX 数学公式自动从 `application/x-tex` 还原纯净 `$...$` / `$$...$$` 告别乱码；空闲态新增一键 **「继续 ▶」** 续跑胶囊；无弹窗态支持 **双击 `Esc`** 快捷中断会话。默认「禁中高危」与「全禁」下自动锁定，切至「仅禁高危」或「关闭防封」解锁并记忆偏好。",
+      "【上下文缓存过期防踩坑（并入上下文优化与底栏 · 全档零侵入）】长会话 `≥120K` tokens 且空闲静默 `≥10 分钟` 时自动判定 Prompt Cache 大概率已过期，侧边栏底栏亮起琥珀提醒横幅（一键复制 `/compact`、跳转跨窗接力或忽略），开启原生 HUD 时上下文圆环同步呈现琥珀光晕预警，防止冷重灌白烧额度。",
+      "【代理防送中检测与双端点校验（并入「其他 → Gemini 网络优化」 · 全档零侵入）】体检新增零凭据 Cloudflare Trace 出口地区探测（仅取国家码与 PoP，不记录公网 IP）及 `daily-cloudcode-pa.googleapis.com` + `generativelanguage.googleapis.com` 双端点校验，命中 `CN`/`HK`/`MO`/`RU` 等受限地区立即置顶预警；Clash/Mihomo 独立 AI 组测速自动标记 `[地区风控]` 并在优选最快节点时主动避开。",
+    ],
+  },
+  {
     version: "1.4.6",
     date: "2026-12-05",
     title: "免打开多端 SQLite 直读采集、安全审查分模型独立行、2026.12 完整定价表与原生登录额度同步",

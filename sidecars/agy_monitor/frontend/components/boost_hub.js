@@ -110,6 +110,36 @@ export const BOOST_ITEMS = Object.freeze([
       "单账号跑长任务撞 5h/周额度上限暂停后，静默盯着重置倒计时；窗口一恢复且确认有余量，自动唤醒原会话继续干活。仅读本地状态与官方配额，零切号零封号风险。",
     runtimeMode: "quotaResume",
   }),
+  Object.freeze({
+    key: "sandboxMemory",
+    tier: "optional",
+    defaultEnabled: false,
+    title: "沙盒防撞墙",
+    shortDesc: "记住沙盒与低权限报错命令，防重复撞墙",
+    intro:
+      "纯本地官方钩子（零侵入、全防封可用）：自动捕获 Windows 0xC0000142、adb/Qt 与 EPERM 沙盒报错命令并记忆，后续直接提醒改用中等权限工具或提权，告别反复撞墙。",
+    runtimeMode: "sandboxMemory",
+  }),
+  Object.freeze({
+    key: "nestedRules",
+    tier: "optional",
+    defaultEnabled: false,
+    title: "子目录规则",
+    shortDesc: "读写子目录时按需加载对应 AGENTS.md",
+    intro:
+      "纯本地官方钩子（零侵入、全防封可用）：专治 Monorepo 多模块项目，读写深层目录时自动按需注入工作区根以下 AGENTS.md/GEMINI.md，每会话仅注入一次，绝不重复载根目录。",
+    runtimeMode: "nestedRules",
+  }),
+  Object.freeze({
+    key: "chatUxBoost",
+    tier: "optional",
+    defaultEnabled: false,
+    requiresHostInject: true,
+    title: "对话快捷交互",
+    shortDesc: "公式洁净复制、一键继续与双击 Esc 停止",
+    intro:
+      "宿主 DOM 交互增强（中危注入，需防封调至「仅禁高危」或关闭）：复制 KaTeX 公式自动还原干净 $/$$ 源码；底部栏空闲提供「继续 ▶」一键续跑；500ms 内双击 Esc 停止生成。",
+  }),
 ]);
 
 const BOOST_ITEM_BY_KEY = new Map(BOOST_ITEMS.map((item) => [item.key, item]));
@@ -194,12 +224,32 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
 
   const state = {
     boost: createDefaultBoostState(),
+    blockHostInject: true,
     busy: false,
     hoveredKey: "",
     modalKey: "",
     pendingBoost: null,
     pendingConfirm: null,
   };
+
+  function isItemLocked(item) {
+    return Boolean(item?.requiresHostInject && state.blockHostInject);
+  }
+
+  function resolveBlockHostInject(prefs) {
+    if (!prefs || typeof prefs !== "object") return state.blockHostInject;
+    if (typeof prefs.antiBanPolicy?.blockHostInject === "boolean") {
+      return prefs.antiBanPolicy.blockHostInject;
+    }
+    const raw = typeof prefs.antiBanLevel === "string" ? prefs.antiBanLevel.trim().toLowerCase() : "";
+    if (raw) {
+      return raw === "medium" || raw === "strict";
+    }
+    if (typeof prefs.antiBanMode === "boolean") {
+      return prefs.antiBanMode;
+    }
+    return state.blockHostInject;
+  }
 
   let hoverHideTimer = null;
   let auditReqSeq = 0;
@@ -328,13 +378,22 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   function countEnabled() {
     let n = 0;
     for (const item of BOOST_ITEMS) {
-      if (state.boost[item.key]) n += 1;
+      if (!isItemLocked(item) && state.boost[item.key]) n += 1;
+    }
+    return n;
+  }
+
+  function countUnlocked() {
+    let n = 0;
+    for (const item of BOOST_ITEMS) {
+      if (!isItemLocked(item)) n += 1;
     }
     return n;
   }
 
   function render() {
     const enabledCount = countEnabled();
+    const unlockedCount = countUnlocked();
     const total = BOOST_ITEMS.length;
 
     if (countBadgeEl) {
@@ -343,7 +402,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     }
 
     if (enableAllBtn) {
-      enableAllBtn.disabled = state.busy || enabledCount === total;
+      enableAllBtn.disabled = state.busy || enabledCount >= unlockedCount;
     }
     if (disableAllBtn) {
       disableAllBtn.disabled = state.busy || enabledCount === 0;
@@ -352,12 +411,25 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (panelEl) {
       panelEl.querySelectorAll("[data-boost-toggle]").forEach((input) => {
         const key = input.getAttribute("data-boost-toggle");
-        const on = Boolean(state.boost[key]);
+        const item = BOOST_ITEM_BY_KEY.get(key);
+        const locked = isItemLocked(item);
+        const on = !locked && Boolean(state.boost[key]);
         input.checked = on;
-        input.disabled = state.busy;
+        input.disabled = state.busy || locked;
         input.setAttribute("aria-checked", String(on));
         const row = input.closest?.(".boost-row");
-        if (row) row.classList.toggle("is-enabled", on);
+        if (row) {
+          row.classList.toggle("is-enabled", on);
+          row.classList.toggle("is-antiban-locked", locked);
+          if (locked) {
+            row.setAttribute(
+              "data-antiban-lock-tip",
+              "当前防封等级已禁用宿主 DOM 注入，请前往「其他」页调低防封模式至「仅禁高危」或关闭后才可启用「对话快捷交互」。"
+            );
+          } else {
+            row.removeAttribute("data-antiban-lock-tip");
+          }
+        }
       });
     }
 
@@ -541,6 +613,65 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
             : "尚未启用；开启后暴露 boost_read_session 工具并在发言含本机会话 ID 时自动提醒调用。";
         }
       }
+      return;
+    }
+
+    if (mode === "sandboxMemory") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "沙盒防撞墙记忆状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const entryCount = Number(data.entryCount || 0);
+      const captureCount = Number(data.captureCount || 0);
+      const hintCount = Number(data.hintCount || 0);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "记忆生效中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "已记受限命令";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${entryCount} 条 (捕获 ${captureCount} 次)`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "防撞提醒次数";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${hintCount} 次`;
+      if (runtimeSummaryEl) {
+        const top = Array.isArray(data.entries) && data.entries[0] ? data.entries[0] : null;
+        if (top && top.signature) {
+          const others = data.entries.slice(1, 3).map((e) => e.signature).filter(Boolean);
+          const listStr = [top.signature, ...others].join("、");
+          runtimeSummaryEl.textContent = `已记忆：${listStr}（最近原因：${top.reasonLabel || top.reasonCode}），后续对话将自动提醒避免重复撞墙。`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "待命中；当 run_command 触发 0xC0000142 或沙盒权限报错时自动记录，零侵入全防封可用。"
+            : "尚未启用；开启后自动记住沙盒受限命令并提醒 AI 改用中等权限工具或请求提权。";
+        }
+      }
+      return;
+    }
+
+    if (mode === "nestedRules") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "子目录规则按需加载状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const injectCount = Number(data.injectCount || 0);
+      const activeConvs = Number(data.activeConversations || 0);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "按需生效中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "累计按需注入";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${injectCount} 次`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "已去重会话数";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${activeConvs} 个`;
+      if (runtimeSummaryEl) {
+        const latest = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+        if (latest && latest.relPath) {
+          runtimeSummaryEl.textContent = latest.blocked
+            ? `已拦截疑似提示词越权的子目录规则：${latest.relPath}`
+            : `最近加载：${latest.relPath}（约 ${latest.bytes || 0} 字节），同会话自动去重不击穿缓存。`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "待命中；读写包含专属 AGENTS.md/GEMINI.md 的子目录时自动按需注入一次（自动排除根目录防重复）。"
+            : "尚未启用；适合 Monorepo 多模块项目，按需加载子目录规范且不拖累普通对话。";
+        }
+      }
     }
   }
 
@@ -553,7 +684,11 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
           ? "/api/boost/danger-guard-status"
           : mode === "sessionHandoff"
             ? "/api/boost/session-handoff-status"
-            : "";
+            : mode === "sandboxMemory"
+              ? "/api/boost/sandbox-memory-status"
+              : mode === "nestedRules"
+                ? "/api/boost/nested-rules-status"
+                : "";
     if (!endpoint) return;
     const seq = ++runtimeReqSeq;
     if (runtimeRefreshBtn) runtimeRefreshBtn.disabled = true;
@@ -581,7 +716,8 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   function renderModalContent(key) {
     const item = BOOST_ITEM_BY_KEY.get(key);
     if (!item) return;
-    const on = Boolean(state.boost[key]);
+    const locked = isItemLocked(item);
+    const on = !locked && Boolean(state.boost[key]);
     if (modalTitleEl) modalTitleEl.textContent = item.title;
     if (modalTextEl) modalTextEl.textContent = item.intro;
     if (modalMediaEl && modalImgEl) {
@@ -613,13 +749,18 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       runtimePanelEl.hidden = !item.runtimeMode;
     }
     if (modalStatusEl) {
-      modalStatusEl.textContent = on ? "已启用" : "已关闭";
-      modalStatusEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      if (locked) {
+        modalStatusEl.textContent = "防封禁用";
+        modalStatusEl.className = "other-status-pill is-off";
+      } else {
+        modalStatusEl.textContent = on ? "已启用" : "已关闭";
+        modalStatusEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
     }
     if (modalToggleBtn) {
-      modalToggleBtn.disabled = state.busy;
-      modalToggleBtn.textContent = on ? "关闭此功能" : "立即启用";
-      modalToggleBtn.classList.toggle("is-primary", !on);
+      modalToggleBtn.disabled = state.busy || locked;
+      modalToggleBtn.textContent = locked ? "当前防封等级不可用" : on ? "关闭此功能" : "立即启用";
+      modalToggleBtn.classList.toggle("is-primary", !locked && !on);
     }
   }
 
@@ -770,8 +911,14 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   }
 
   if (enableAllBtn) {
-    const onEnableAll = () =>
-      void applyBoostPatch({ all: true }, `已启用全部 ${BOOST_ITEMS.length} 项增强功能`);
+    const onEnableAll = () => {
+      const unlocked = countUnlocked();
+      const msg =
+        unlocked < BOOST_ITEMS.length
+          ? `已启用全部 ${unlocked} 项零侵入增强（中危 DOM 注入项受当前防封等级锁定）`
+          : `已启用全部 ${BOOST_ITEMS.length} 项增强功能`;
+      void applyBoostPatch({ all: true }, msg);
+    };
     enableAllBtn.addEventListener("click", onEnableAll);
     cleanups.push(() => enableAllBtn.removeEventListener("click", onEnableAll));
   }
@@ -787,6 +934,11 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       const key = input.getAttribute("data-boost-toggle");
       const item = BOOST_ITEM_BY_KEY.get(key);
       const onChange = () => {
+        if (isItemLocked(item)) {
+          input.checked = false;
+          onToast?.("当前防封等级已禁用宿主 DOM 注入，请先在「其他」页调低防封等级", "error");
+          return;
+        }
         const nextVal = Boolean(input.checked);
         void applyBoostPatch(
           { [key]: nextVal },
@@ -881,6 +1033,10 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       if (!state.modalKey) return;
       const key = state.modalKey;
       const item = BOOST_ITEM_BY_KEY.get(key);
+      if (isItemLocked(item)) {
+        onToast?.("当前防封等级已禁用宿主 DOM 注入，请先在「其他」页调低防封等级", "error");
+        return;
+      }
       const nextVal = !state.boost[key];
       void applyBoostPatch(
         { [key]: nextVal },
@@ -914,7 +1070,14 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   return {
     updateFromPreferences(prefs) {
       if (!prefs || typeof prefs !== "object") return;
-      state.boost = normalizeClientBoost(prefs.boost);
+      state.blockHostInject = resolveBlockHostInject(prefs);
+      if (prefs.boost && typeof prefs.boost === "object") {
+        state.boost = normalizeClientBoost(prefs.boost);
+      }
+      render();
+    },
+    setAntiBanMode(blockHostInject) {
+      state.blockHostInject = Boolean(blockHostInject);
       render();
     },
     setTabActive(active) {
