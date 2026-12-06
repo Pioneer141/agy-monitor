@@ -3185,3 +3185,58 @@ export function readOutputSlimStatus({ statsFile, hooksFile, enabled = false } =
     recent,
   };
 }
+
+export function readCodeDisciplineStatus({ stateFile, hooksFile, enabled = false } = {}) {
+  let hookEnabledInFile = false;
+  if (hooksFile && fsSync.existsSync(hooksFile)) {
+    try {
+      const parsedHooks = JSON.parse(fsSync.readFileSync(hooksFile, 'utf8'));
+      const entry = parsedHooks?.['agy-code-discipline'];
+      hookEnabledInFile = Boolean(entry && entry.enabled !== false);
+    } catch {
+      hookEnabledInFile = false;
+    }
+  }
+  let breakerCount = 0;
+  let activeStreaks = 0;
+  let updatedAtMs = 0;
+  let recent = [];
+  if (stateFile && fsSync.existsSync(stateFile)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(stateFile, 'utf8'));
+      breakerCount = Math.max(0, Number(parsed?.breakerCount) || 0);
+      updatedAtMs = Math.max(0, Number(parsed?.updatedAtMs) || 0);
+      if (parsed?.convs && typeof parsed.convs === 'object') {
+        activeStreaks = Object.values(parsed.convs).filter(
+          (c) => c && Number(c.streak || 0) >= 2,
+        ).length;
+      }
+      if (Array.isArray(parsed?.recent)) {
+        recent = parsed.recent.slice(0, 10);
+      }
+    } catch {
+      // ignore malformed state file
+    }
+  }
+  return {
+    ok: true,
+    enabled: Boolean(enabled),
+    hookEnabledInFile,
+    breakerCount,
+    activeStreaks,
+    updatedAtMs,
+    recent,
+  };
+}
+
+export function clearCodeDisciplineStateFile(stateFile) {
+  if (!stateFile) return { ok: false, cleared: false };
+  try {
+    if (fsSync.existsSync(stateFile)) {
+      fsSync.rmSync(stateFile, { force: true });
+    }
+    return { ok: true, cleared: true };
+  } catch (err) {
+    return { ok: false, cleared: false, error: err?.message || 'clear_failed' };
+  }
+}

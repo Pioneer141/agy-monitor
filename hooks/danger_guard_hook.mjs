@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanGitCommitOrPushSecrets } from './git_secret_scanner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -552,7 +553,7 @@ function recordDangerGuardEvent(activeDataDir, { decision, ruleId, summary, comm
   });
 }
 
-export function evaluateDangerGuardHook(payload, { pluginDataDir, nowMs = Date.now() } = {}) {
+export function evaluateDangerGuardHook(payload, { pluginDataDir, nowMs = Date.now(), execGit } = {}) {
   const candidateDirs = resolvePluginDataDirs(pluginDataDir);
   const { prefs, activeDataDir } = readLatestUserPrefs(candidateDirs);
 
@@ -565,7 +566,26 @@ export function evaluateDangerGuardHook(payload, { pluginDataDir, nowMs = Date.n
     return { decision: 'allow' };
   }
 
-  const verdict = evaluateDangerCommand(commandLine);
+  let verdict = evaluateDangerCommand(commandLine);
+  if (!verdict || verdict.decision !== 'deny') {
+    const secretVerdict = scanGitCommitOrPushSecrets(commandLine, {
+      payload,
+      isSecretFileToken,
+      ...(typeof execGit === 'function' ? { execGit } : {}),
+    });
+    if (secretVerdict) {
+      if (verdict && verdict.decision === 'force_ask') {
+        verdict = {
+          decision: 'force_ask',
+          ruleId: `${verdict.ruleId}+${secretVerdict.ruleId}`,
+          summary: `${verdict.summary} + ${secretVerdict.summary}`,
+          reason: `${verdict.reason}\n${secretVerdict.reason}`,
+        };
+      } else {
+        verdict = secretVerdict;
+      }
+    }
+  }
   if (!verdict) {
     return { decision: 'allow' };
   }

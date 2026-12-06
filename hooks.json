@@ -123,5 +123,27 @@
         ]
       }
     ]
+  },
+  "agy-code-discipline": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "run_command|mcp_agy-monitor_boost_mcp_boost_run_checks",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/code_discipline_hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/code_discipline_hook.mjs",
+        "timeout": 5
+      }
+    ]
   }
 }

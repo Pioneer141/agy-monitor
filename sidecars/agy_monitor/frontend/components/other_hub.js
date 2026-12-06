@@ -1786,7 +1786,7 @@ export function createOtherHub({
       {
         label: "首轮固定开销",
         value: `~${Number(s.totalFirstTurnTokens || 0).toLocaleString("en-US")} tok`,
-        cls: s.totalFirstTurnTokens >= 4000 ? "is-warn" : "",
+        cls: s.totalFirstTurnTokens >= 20000 ? "is-danger" : s.totalFirstTurnTokens >= 12000 ? "is-warn" : "",
       },
     ];
     stats.forEach((st) => {
@@ -1812,7 +1812,7 @@ export function createOtherHub({
       return;
     }
 
-    const maxTok = Math.max(1, ...plugins.map((p) => Number(p.totalFirstTurnTokens || 0)));
+    const maxTok = Math.max(8000, ...plugins.map((p) => Number(p.totalFirstTurnTokens || 0)));
     const riskText = { high: "高风险", medium: "需关注", low: "低风险" };
 
     plugins.forEach((p) => {
@@ -1856,8 +1856,10 @@ export function createOtherHub({
       const bar = document.createElement("div");
       bar.className = "plugin-audit-bar";
       const fill = document.createElement("div");
-      fill.className = `plugin-audit-bar-fill is-${p.riskLevel || "low"}`;
-      fill.style.width = `${Math.max(3, Math.round((Number(p.totalFirstTurnTokens || 0) / maxTok) * 100))}%`;
+      const pTok = Number(p.totalFirstTurnTokens || 0);
+      const tokBarTone = pTok >= 15000 ? "high" : pTok >= 6000 ? "medium" : "low";
+      fill.className = `plugin-audit-bar-fill is-${tokBarTone}`;
+      fill.style.width = `${Math.max(3, Math.round((pTok / maxTok) * 100))}%`;
       bar.appendChild(fill);
       card.appendChild(bar);
 

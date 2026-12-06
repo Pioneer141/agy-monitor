@@ -541,9 +541,28 @@
                   <div class="mastery-overview-left">
                     <span class="mastery-overview-label">任务总进度</span>
                     <span class="mastery-overview-pct" id="masteryOverviewPct">0%</span>
+                    <span
+                      class="mastery-unverified-badge"
+                      id="masteryUnverifiedBadge"
+                      title="本轮修改过代码文件，但最后一次修改后尚未运行测试或校验命令"
+                      hidden
+                    >改后未测</span>
                   </div>
                   <div class="mastery-overview-right">
                     <span class="mastery-overview-summary" id="masteryOverviewSummary">等待活动会话</span>
+                    <button
+                      type="button"
+                      class="mastery-jump-btn is-goldfish"
+                      id="masteryOverviewGoldfishBtn"
+                      title="派零历史「金鱼」子代理复审当前工作区未提交改动"
+                      hidden
+                    >
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <circle cx="7.2" cy="7.2" r="4.4" stroke="currentColor" stroke-width="1.5"/>
+                        <path d="M10.6 10.6l3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                      <span>金鱼复审</span>
+                    </button>
                     <button
                       type="button"
                       class="mastery-jump-btn"
@@ -602,6 +621,25 @@
                 <span class="mad-agent-name" id="madAgentName">主 Agent</span>
               </div>
               <div class="mad-top-right">
+                <span
+                  class="mastery-unverified-badge"
+                  id="madUnverifiedBadge"
+                  title="本轮修改过代码文件，但最后一次修改后尚未运行测试或校验命令"
+                  hidden
+                >改后未测</span>
+                <button
+                  type="button"
+                  class="mastery-jump-btn is-goldfish"
+                  id="madGoldfishBtn"
+                  title="派零历史「金鱼」子代理复审当前工作区未提交改动"
+                  hidden
+                >
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="7.2" cy="7.2" r="4.4" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M10.6 10.6l3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                  <span>金鱼复审</span>
+                </button>
                 <button
                   type="button"
                   class="mastery-jump-btn"
@@ -1960,7 +1998,7 @@
               <div class="boost-row is-enabled" role="listitem" data-boost-row="codeDiscipline">
                 <div class="boost-row-text">
                   <span class="boost-row-title">工程纪律</span>
-                  <span class="boost-row-desc">先读后改、跑测交差，杜绝过度防御写废话</span>
+                  <span class="boost-row-desc">先读后改、连错熔断防盲改、标出改后未测</span>
                 </div>
                 <div class="boost-row-controls">
                   <button
@@ -1995,7 +2033,7 @@
               <div class="boost-row" role="listitem" data-boost-row="dangerGuard">
                 <div class="boost-row-text">
                   <span class="boost-row-title">防误删护栏</span>
-                  <span class="boost-row-desc">本地秒级拦截高危删库强推与密钥泄露命令</span>
+                  <span class="boost-row-desc">拦截高危删库强推与提交前密钥误推</span>
                 </div>
                 <div class="boost-row-controls">
                   <button

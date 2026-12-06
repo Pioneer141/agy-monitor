@@ -26,9 +26,11 @@ import {
 import {
   BOOST_KEYS,
   HOST_INJECT_BOOST_KEYS,
+  clearCodeDisciplineStateFile,
   clearSandboxMemoryFile,
   inspectAuditTelemetry,
   normalizeBoostConfig,
+  readCodeDisciplineStatus,
   readDangerGuardStatus,
   readNestedRulesStatus,
   readOutputSlimStatus,
@@ -2418,6 +2420,19 @@ export function createMonitorHandlers({
       hooksFile: resolvedPaths.hooksFile,
       enabled: Boolean(prefs?.boost?.contextOpt),
     });
+  });
+
+  register('GET', '/api/boost/code-discipline-status', async () => {
+    const prefs = await store.getPrefs();
+    return readCodeDisciplineStatus({
+      stateFile: resolvedPaths.codeDisciplineStateFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.codeDiscipline),
+    });
+  });
+
+  register('POST', '/api/boost/code-discipline-clear', async () => {
+    return clearCodeDisciplineStateFile(resolvedPaths.codeDisciplineStateFile);
   });
 
   register('GET', '/api/shell-snapshots', async (data = {}) => {

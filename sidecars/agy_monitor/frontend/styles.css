@@ -4896,6 +4896,61 @@ html[lang="en"] .prompt-selector-row {
   display: none;
 }
 
+.mastery-jump-btn.is-goldfish {
+  background: color-mix(in srgb, var(--accent-teal) 15%, var(--bg-control));
+  border-color: color-mix(in srgb, var(--accent-teal) 38%, transparent);
+  color: var(--accent-teal);
+}
+
+.mastery-jump-btn.is-goldfish:hover {
+  background: color-mix(in srgb, var(--accent-teal) 24%, var(--bg-control));
+  border-color: color-mix(in srgb, var(--accent-teal) 58%, transparent);
+  color: var(--text-strong);
+}
+
+.mastery-jump-btn.is-busy,
+.mastery-jump-btn:disabled {
+  opacity: 0.58;
+  cursor: wait;
+}
+
+.mastery-unverified-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-amber-bg);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 44%, transparent);
+  color: var(--accent-amber);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.mastery-unverified-badge[hidden] {
+  display: none;
+}
+
+.mv-f-unverified {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-amber-bg);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 42%, transparent);
+  color: var(--accent-amber);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .mastery-total-track {
   width: 100%;
   height: 7px;
@@ -13928,6 +13983,17 @@ html.ui-minimal #panelMastery .mastery-jump-btn {
 html.ui-minimal #panelMastery .mastery-jump-btn:hover {
   background: var(--m-hover);
   border-color: var(--m-edge-hero);
+}
+
+html.ui-minimal #panelMastery .mastery-jump-btn.is-goldfish {
+  color: var(--accent-teal);
+  border-color: color-mix(in srgb, var(--accent-teal) 40%, var(--m-edge));
+}
+
+html.ui-minimal #panelMastery .mastery-jump-btn.is-goldfish:hover {
+  background: color-mix(in srgb, var(--accent-teal) 14%, var(--m-glass));
+  border-color: color-mix(in srgb, var(--accent-teal) 62%, transparent);
+  color: var(--m-ink);
 }
 
 html.ui-minimal #panelMastery .mastery-workspace {

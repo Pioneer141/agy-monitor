@@ -289,8 +289,22 @@ export function classifyToolCall(tc) {
   const name = rawName.toLowerCase();
   const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
 
-  if (name === 'run_command' || name === 'manage_task' || name === 'schedule') {
-    const cmdText = String(args.CommandLine || args.toolSummary || args.Action || rawName).trim();
+  if (
+    name === 'run_command' ||
+    name === 'manage_task' ||
+    name === 'schedule' ||
+    name === 'mcp_agy-monitor_boost_mcp_boost_run_checks' ||
+    name === 'boost_run_checks'
+  ) {
+    let cmdText = String(args.CommandLine || args.toolSummary || args.Action || rawName).trim();
+    if (name === 'mcp_agy-monitor_boost_mcp_boost_run_checks' || name === 'boost_run_checks') {
+      const cmds = Array.isArray(args.commands) ? args.commands : [];
+      const joined = cmds
+        .map((c) => (typeof c === 'string' ? c.trim() : String(c?.command || '').trim()))
+        .filter(Boolean)
+        .join(' ; ');
+      if (joined) cmdText = joined;
+    }
     const firstLine = cmdText.split(/\r?\n/).find((l) => l.trim()) || cmdText;
     return {
       category: 'cmd',
@@ -299,6 +313,29 @@ export function classifyToolCall(tc) {
       text: firstLine.slice(0, 120),
       command: cmdText.slice(0, 600),
       toolName: name,
+    };
+  }
+
+  if (name === 'mcp_agy-monitor_boost_mcp_boost_apply_edits' || name === 'boost_apply_edits') {
+    const edits = Array.isArray(args.edits) ? args.edits : [];
+    const editedPaths = edits
+      .map((e) => String(e?.path || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim())
+      .filter(Boolean);
+    const primaryPath = editedPaths[0] || '';
+    const label =
+      editedPaths.length > 1
+        ? `批量编辑 ${editedPaths.length} 个文件 (${shortBasename(primaryPath)} 等)`
+        : primaryPath
+          ? `已编辑 ${shortBasename(primaryPath)}`
+          : '批量编辑文件';
+    return {
+      category: 'edit',
+      categoryLabel: '编辑了文件',
+      kind: 'edit',
+      text: label.slice(0, 120),
+      ...(primaryPath ? { filePath: primaryPath } : {}),
+      ...(editedPaths.length > 0 ? { editedPaths } : {}),
+      ...(typeof args.verify === 'string' && args.verify.trim() ? { hasInlineVerify: true } : {}),
     };
   }
 
@@ -405,6 +442,40 @@ export function classifyToolCall(tc) {
     kind: 'tool',
     text: rawName || 'tool_call',
   };
+}
+
+const NON_CODE_DOC_OR_MEDIA_EXT_RE =
+  /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|webp|gif|bmp|ico|svg|pdf|mp4|mov|webm|mp3|wav|log|csv)$/i;
+
+const READONLY_INSPECT_CMD_RE =
+  /^\s*(?:(?:cd|set-location|sl|pushd)\s+[^;&|\r\n]+[;&]+\s*)*(?:ls|dir|pwd|get-childitem|get-location|cat|type|get-content|head|tail|more|less|rg|grep|egrep|fgrep|findstr|select-string|echo|write-output|which|where|get-command|stat|wc|git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|remote|tag|describe))\b/i;
+
+function isVerifiableCodeFile(rawPath) {
+  const s = String(rawPath || '').trim().replace(/\\/g, '/');
+  if (!s) return false;
+  const lower = s.toLowerCase();
+  if (lower.includes('/.gemini/antigravity/brain/') || lower.includes('/.system_generated/')) {
+    return false;
+  }
+  if (NON_CODE_DOC_OR_MEDIA_EXT_RE.test(lower)) {
+    return false;
+  }
+  return true;
+}
+
+function isVerificationCommand(classified) {
+  if (!classified || classified.category !== 'cmd') return false;
+  const toolName = String(classified.toolName || '').toLowerCase();
+  if (toolName === 'manage_task' || toolName === 'schedule') return false;
+  if (toolName === 'mcp_agy-monitor_boost_mcp_boost_run_checks' || toolName === 'boost_run_checks') {
+    return true;
+  }
+  const cmd = String(classified.command || classified.text || '').trim();
+  if (!cmd) return false;
+  if (READONLY_INSPECT_CMD_RE.test(cmd) && !/(?:&&|\|\||;|\|)\s*(?!head|tail|select-object|findstr|grep|rg|wc)/i.test(cmd)) {
+    return false;
+  }
+  return true;
 }
 
 function buildActionGroupLabel(items) {
@@ -574,6 +645,7 @@ export async function parseAgentJourney(
   let turnPlannerSteps = 0;
   let hasEdit = false;
   let hasCmdAfterEdit = false;
+  const unverifiedCodeFiles = new Set();
   let latestCategories = [];
   let lastStepIndex = 0;
   let latestModel = '';
@@ -725,8 +797,29 @@ export async function parseAgentJourney(
         }
         if (inCurrentRun) {
           latestCategories.push(classified.category);
-          if (classified.category === 'edit') hasEdit = true;
-          if (classified.category === 'cmd' && hasEdit) hasCmdAfterEdit = true;
+          if (classified.category === 'edit') {
+            hasEdit = true;
+            const editPaths = Array.isArray(classified.editedPaths)
+              ? classified.editedPaths
+              : classified.filePath
+                ? [classified.filePath]
+                : [];
+            for (const ep of editPaths) {
+              if (isVerifiableCodeFile(ep)) {
+                unverifiedCodeFiles.add(shortBasename(ep) || ep);
+              }
+            }
+            if (classified.hasInlineVerify) {
+              hasCmdAfterEdit = true;
+              unverifiedCodeFiles.clear();
+            }
+          }
+          if (classified.category === 'cmd') {
+            if (hasEdit) hasCmdAfterEdit = true;
+            if (isVerificationCommand(classified)) {
+              unverifiedCodeFiles.clear();
+            }
+          }
         }
         pendingActions.push(classified);
       }
@@ -851,6 +944,9 @@ export async function parseAgentJourney(
     lastStepMs,
     latestModel,
     hasExplicitTag: Boolean(latestTag),
+    unverifiedEdits: unverifiedCodeFiles.size > 0,
+    unverifiedFileCount: unverifiedCodeFiles.size,
+    unverifiedFiles: [...unverifiedCodeFiles].slice(0, 5),
     recentDigest: buildCompactDigest(brief, steps),
   };
 }
@@ -1467,6 +1563,9 @@ export async function buildMasterySnapshot(
         subAgentCount: runningSubCount,
         progress: masterProgress,
         timeLabel: s.agoText || '',
+        unverifiedEdits: Boolean(masterJourney.unverifiedEdits),
+        unverifiedFileCount: Number(masterJourney.unverifiedFileCount || 0),
+        unverifiedFiles: Array.isArray(masterJourney.unverifiedFiles) ? masterJourney.unverifiedFiles : [],
       };
       sessions.push(rowEntry);
 
@@ -1488,6 +1587,9 @@ export async function buildMasterySnapshot(
           progress: masterProgress,
           task: masterJourney.taskLine,
           stepCount: masterJourney.stepCount,
+          unverifiedEdits: Boolean(masterJourney.unverifiedEdits),
+          unverifiedFileCount: Number(masterJourney.unverifiedFileCount || 0),
+          unverifiedFiles: Array.isArray(masterJourney.unverifiedFiles) ? masterJourney.unverifiedFiles : [],
           recentDigest: masterJourney.recentDigest,
           journey: {
             briefFrom: '用户布置任务',
@@ -1528,6 +1630,9 @@ export async function buildMasterySnapshot(
         subAgentCount: quickSubCount,
         progress: isActive ? quickJourney.progress : 100,
         timeLabel: s.agoText || '',
+        unverifiedEdits: Boolean(quickJourney.unverifiedEdits),
+        unverifiedFileCount: Number(quickJourney.unverifiedFileCount || 0),
+        unverifiedFiles: Array.isArray(quickJourney.unverifiedFiles) ? quickJourney.unverifiedFiles : [],
       });
     }
   }

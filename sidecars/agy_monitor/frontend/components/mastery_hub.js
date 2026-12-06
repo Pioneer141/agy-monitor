@@ -1075,6 +1075,8 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
   const overviewViewEl = document.getElementById("masteryOverviewView");
   const detailViewEl = document.getElementById("masteryDetailView");
   const madBackBtn = document.getElementById("madBackBtn");
+  const madUnverifiedBadge = document.getElementById("madUnverifiedBadge");
+  const madGoldfishBtn = document.getElementById("madGoldfishBtn");
   const madJumpSessionBtn = document.getElementById("madJumpSessionBtn");
   const madRoleBadgeEl = document.getElementById("madRoleBadge");
   const madAgentNameEl = document.getElementById("madAgentName");
@@ -1098,7 +1100,9 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
   const summaryEl = document.getElementById("masteryStatusSummary");
 
   const overviewPctEl = document.getElementById("masteryOverviewPct");
+  const overviewUnverifiedBadge = document.getElementById("masteryUnverifiedBadge");
   const overviewSummaryEl = document.getElementById("masteryOverviewSummary");
+  const overviewGoldfishBtn = document.getElementById("masteryOverviewGoldfishBtn");
   const overviewJumpBtn = document.getElementById("masteryOverviewJumpBtn");
   const totalFillBarEl = document.getElementById("masteryTotalFillBar");
   const overviewGoalEl = document.getElementById("masteryOverviewGoal");
@@ -1666,6 +1670,59 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
     }
   };
 
+  const GOLDFISH_REVIEW_PROMPT =
+    "请按 fresh-diff-review 技能对当前工作区所有未提交改动（含已暂存与未跟踪代码文件）执行一次零历史「金鱼复审」：派独立只读子代理仅核对 Diff 与关联源码，按逻辑回归、边界竞态、安全密钥、过度设计 4 项硬清单输出带文件行号的问题清单与最小修复建议（先汇报清单，待我确认后再修改）。";
+  let goldfishSending = false;
+
+  const setGoldfishButtonsBusy = (busy) => {
+    [overviewGoldfishBtn, madGoldfishBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.disabled = Boolean(busy);
+      btn.classList.toggle("is-busy", Boolean(busy));
+    });
+  };
+
+  const formatUnverifiedTooltip = (session) => {
+    const count = Number(session?.unverifiedFileCount || 0);
+    const files = Array.isArray(session?.unverifiedFiles) ? session.unverifiedFiles : [];
+    const listText = files.length > 0 ? `：${files.join("、")}${count > files.length ? " 等" : ""}` : "";
+    return `本轮已改动 ${count || "若干"} 个代码文件${listText}，但最后一次修改后尚未运行测试或校验命令`;
+  };
+
+  const triggerGoldfishReview = async (session) => {
+    const targetId = String(session?.id || selectedSessionId || "").trim();
+    if (!targetId || typeof apiFetch !== "function") return;
+    if (goldfishSending) return;
+
+    goldfishSending = true;
+    setGoldfishButtonsBusy(true);
+    try {
+      await callJson(apiFetch, "/api/mastery/composer/send", {
+        method: "POST",
+        body: JSON.stringify({
+          conversationId: targetId,
+          prompt: GOLDFISH_REVIEW_PROMPT,
+          images: [],
+        }),
+      });
+      if (destroyed) return;
+      onToast?.("已向主 Agent 派发「金鱼复审」，将启动零历史子代理检查未提交 Diff", "success");
+      void refreshMastery({ force: true });
+      clearTimeout(composerRefreshTimer);
+      composerRefreshTimer = setTimeout(() => {
+        if (!destroyed && tabActive) {
+          void refreshMastery({ force: true });
+        }
+      }, 1200);
+    } catch (err) {
+      if (destroyed) return;
+      onToast?.(err?.message || "派发金鱼复审失败，请确认目标会话处于可接收状态", "error");
+    } finally {
+      goldfishSending = false;
+      if (!destroyed) setGoldfishButtonsBusy(false);
+    }
+  };
+
   const jumpToSession = (session) => {
     const targetId = String(session?.id || selectedSessionId || "").trim();
     if (!targetId) return;
@@ -2057,7 +2114,7 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
     for (let i = 0; i < sessions.length; i += 1) {
       const s = sessions[i];
       parts.push(
-        `${s.id}\x1f${s.status || ""}\x1f${s.isRead ? 1 : 0}\x1f${s.isFavorite ? 1 : 0}\x1f${s.subAgentCount || 0}\x1f${s.project || ""}\x1f${s.name || ""}\x1f${s.tag || ""}\x1f${s.progress ?? 0}`
+        `${s.id}\x1f${s.status || ""}\x1f${s.isRead ? 1 : 0}\x1f${s.isFavorite ? 1 : 0}\x1f${s.subAgentCount || 0}\x1f${s.unverifiedEdits ? 1 : 0}\x1f${s.unverifiedFileCount || 0}\x1f${s.project || ""}\x1f${s.name || ""}\x1f${s.tag || ""}\x1f${s.progress ?? 0}`
       );
     }
     return parts.join("\x1e");
@@ -2077,6 +2134,8 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
       String(session.goal || ""),
       String(session.name || ""),
       String(session.project || ""),
+      session.unverifiedEdits ? "1" : "0",
+      String(session.unverifiedFileCount || 0),
       m
         ? `${m.id}\x1f${m.name || ""}\x1f${m.stateKind || ""}\x1f${m.stateLabel || ""}\x1f${m.progress ?? 0}\x1f${m.task || ""}`
         : "",
@@ -2416,6 +2475,17 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
     if (madSessionCrumbEl) {
       madSessionCrumbEl.textContent = `所属会话：[${session.project}] ${session.name}`;
       madSessionCrumbEl.title = `${session.project} / ${session.name}`;
+    }
+    const showMadUnverified = isMaster && session.status !== "active" && Boolean(session.unverifiedEdits);
+    if (madUnverifiedBadge) {
+      madUnverifiedBadge.hidden = !showMadUnverified;
+      if (showMadUnverified) {
+        madUnverifiedBadge.title = formatUnverifiedTooltip(session);
+      }
+    }
+    if (madGoldfishBtn) {
+      madGoldfishBtn.hidden = !isMaster || !session.id;
+      madGoldfishBtn.title = `派零历史「金鱼」子代理复审 [${session.project}] 未提交改动`;
     }
     if (madJumpSessionBtn) {
       madJumpSessionBtn.hidden = !session.id;
@@ -3086,6 +3156,13 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
             row.appendChild(subCount);
             row.appendChild(proj);
             row.appendChild(name);
+            if (rowStatus !== "active" && s.unverifiedEdits) {
+              const unverifiedChip = document.createElement("span");
+              unverifiedChip.className = "mv-f-unverified";
+              unverifiedChip.textContent = "未测";
+              unverifiedChip.title = formatUnverifiedTooltip(s);
+              row.appendChild(unverifiedChip);
+            }
             row.appendChild(status);
             row.appendChild(ring);
             row.appendChild(cursor);
@@ -3123,8 +3200,12 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
       if (graphChanged) {
         lastRenderedGraphSig = nextGraphSig;
         if (overviewPctEl) overviewPctEl.textContent = "0%";
+        if (overviewUnverifiedBadge) overviewUnverifiedBadge.hidden = true;
         if (overviewSummaryEl) overviewSummaryEl.textContent = "等待活动会话";
+        if (overviewGoldfishBtn) overviewGoldfishBtn.hidden = true;
         if (overviewJumpBtn) overviewJumpBtn.hidden = true;
+        if (madUnverifiedBadge) madUnverifiedBadge.hidden = true;
+        if (madGoldfishBtn) madGoldfishBtn.hidden = true;
         if (madJumpSessionBtn) madJumpSessionBtn.hidden = true;
         if (totalFillBarEl) totalFillBarEl.style.width = "0%";
         if (overviewGoalEl) overviewGoalEl.textContent = "";
@@ -3147,8 +3228,19 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
         overviewPctEl.classList.toggle("is-unread", isUnread);
         overviewPctEl.classList.toggle("is-done", isDone);
       }
+      const showOverviewUnverified = session.status !== "active" && Boolean(session.unverifiedEdits);
+      if (overviewUnverifiedBadge) {
+        overviewUnverifiedBadge.hidden = !showOverviewUnverified;
+        if (showOverviewUnverified) {
+          overviewUnverifiedBadge.title = formatUnverifiedTooltip(session);
+        }
+      }
       if (overviewSummaryEl) {
         overviewSummaryEl.textContent = session.summaryText || "";
+      }
+      if (overviewGoldfishBtn) {
+        overviewGoldfishBtn.hidden = !session.id;
+        overviewGoldfishBtn.title = `派零历史「金鱼」子代理复审 [${session.project}] 未提交改动`;
       }
       if (overviewJumpBtn) {
         overviewJumpBtn.hidden = !session.id;
@@ -3328,6 +3420,8 @@ export function createMasteryHub({ apiFetch, onSelectConversation, onFavoritesCh
 
   // ========== Bind UI Events ==========
   on(madBackBtn, "click", closeAgentDetail);
+  on(overviewGoldfishBtn, "click", () => void triggerGoldfishReview(activeDetailSession));
+  on(madGoldfishBtn, "click", () => void triggerGoldfishReview(activeDetailSession));
   on(overviewJumpBtn, "click", () => jumpToSession(activeDetailSession));
   on(madJumpSessionBtn, "click", () => jumpToSession(activeDetailSession));
 

@@ -131,6 +131,9 @@ export function syncPluginToConfig({
           'agy-ttft-upload-compress',
           'agy-sandbox-memory',
           'agy-nested-rules',
+          'agy-shell-snapshot',
+          'agy-output-slim',
+          'agy-code-discipline',
           'agy-mastery-self-summary',
         ]) {
           if (srcDoc?.[hk] && typeof prevDoc?.[hk]?.enabled === 'boolean') {

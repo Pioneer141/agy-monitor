@@ -60,6 +60,56 @@ function resolvePluginsRoots(paths = {}) {
   return unique;
 }
 
+function stripCommentsForAudit(text, relPath = '') {
+  const src = String(text || '');
+  const ext = path.extname(relPath).toLowerCase();
+  if (ext === '.json') return src;
+  if (ext === '.sh' || ext === '.ps1' || ext === '.py') {
+    return src.replace(/(^|\s)#[^\r\n]*/g, '$1');
+  }
+  // JS / TS: strip /* ... */ and line comments (preserving http:// / https:// URLs)
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1');
+}
+
+function hasShellExecutionCapability(strippedText, relPath = '') {
+  const ext = path.extname(relPath).toLowerCase();
+  if (ext === '.sh' || ext === '.ps1' || ext === '.cmd' || ext === '.bat') return true;
+  if (ext === '.py') {
+    return /\b(subprocess|os\.system|os\.popen)\b/.test(strippedText);
+  }
+  return /\b(child_process|execSync|execFileSync|execFile|spawnSync|spawn|exec)\s*\(|from\s+['"]node:child_process['"]|require\s*\(\s*['"](?:node:)?child_process['"]\s*\)/.test(
+    strippedText,
+  );
+}
+
+function extractEagerToolNames(cfg) {
+  if (!cfg || typeof cfg !== 'object') return [];
+  const names = new Set();
+  const arr = Array.isArray(cfg.eagerTools)
+    ? cfg.eagerTools
+    : Array.isArray(cfg.eager_tools)
+      ? cfg.eager_tools
+      : null;
+  if (arr) {
+    for (const item of arr) {
+      const name = String(item || '').trim();
+      if (name) names.add(name);
+    }
+  }
+  if (cfg.tools && typeof cfg.tools === 'object' && !Array.isArray(cfg.tools)) {
+    for (const [toolName, toolCfg] of Object.entries(cfg.tools)) {
+      if (!toolCfg || typeof toolCfg !== 'object') continue;
+      if (toolCfg.eager === true && toolCfg.disabled !== true && toolCfg.enabled !== false) {
+        const name = String(toolName || '').trim();
+        if (name) names.add(name);
+      }
+    }
+  }
+  return [...names];
+}
+
 /**
  * Read Antigravity's cached MCP tool schema directory (<appDataDir>/mcp/<serverName>/*.json)
  * to calculate accurate eager/lazy tool counts and first-turn prompt token cost without spawning servers.
@@ -78,13 +128,16 @@ function inspectCachedMcpServerTools(appDataDir, pluginId, serverName) {
       const files = fs.readdirSync(dirPath).filter((f) => f.endsWith('.json'));
       let totalBytes = 0;
       const toolNames = [];
+      const toolBytesByName = new Map();
       for (const f of files) {
         const fp = path.join(dirPath, f);
         try {
           const st = fs.statSync(fp);
           if (st.isFile()) {
+            const name = f.replace(/\.json$/i, '');
             totalBytes += st.size;
-            toolNames.push(f.replace(/\.json$/i, ''));
+            toolNames.push(name);
+            toolBytesByName.set(name, st.size);
           }
         } catch {
           // ignore
@@ -95,6 +148,7 @@ function inspectCachedMcpServerTools(appDataDir, pluginId, serverName) {
         toolCount: files.length,
         totalBytes,
         toolNames,
+        toolBytesByName,
       };
     } catch {
       // ignore
@@ -262,23 +316,20 @@ function auditSinglePlugin(pluginDir, { appDataDir = '', selfPluginName = 'agy-m
   for (const [serverName, cfg] of Object.entries(mcpServersMap)) {
     if (!cfg || typeof cfg !== 'object') continue;
     const disabled = cfg.disabled === true;
-    const eagerList = Array.isArray(cfg.eagerTools)
-      ? cfg.eagerTools
-      : Array.isArray(cfg.eager_tools)
-        ? cfg.eager_tools
-        : null;
+    const eagerNames = extractEagerToolNames(cfg);
     const cached = inspectCachedMcpServerTools(appDataDir, id, serverName);
-    const totalTools = cached?.toolCount || (eagerList ? eagerList.length : 0);
-    // Estimate: if eagerTools is explicitly specified, those are eager and the rest lazy;
-    // otherwise Antigravity lazy-loads most plugin tools unless marked eager, still listing tool names (~18 tok each).
-    const eagerCnt = disabled ? 0 : eagerList ? eagerList.length : 0;
+    const totalTools = Math.max(cached?.toolCount || 0, eagerNames.length);
+    const eagerCnt = disabled ? 0 : Math.min(totalTools, eagerNames.length);
     const lazyCnt = disabled ? 0 : Math.max(0, totalTools - eagerCnt);
     let estServerTokens = 0;
     if (!disabled) {
-      if (cached && cached.totalBytes > 0 && totalTools > 0) {
-        const avgPerToolBytes = cached.totalBytes / totalTools;
-        estServerTokens =
-          Math.round((eagerCnt * avgPerToolBytes) / 3.5) + lazyCnt * 14;
+      if (cached && cached.totalBytes > 0 && cached.toolCount > 0) {
+        const avgPerToolBytes = cached.totalBytes / cached.toolCount;
+        let eagerBytes = 0;
+        for (const tName of eagerNames.slice(0, eagerCnt)) {
+          eagerBytes += cached.toolBytesByName?.get(tName) ?? avgPerToolBytes;
+        }
+        estServerTokens = Math.round(eagerBytes / 3.5) + lazyCnt * 14;
       } else {
         estServerTokens = eagerCnt * 160 + lazyCnt * 14;
       }
@@ -316,17 +367,22 @@ function auditSinglePlugin(pluginDir, { appDataDir = '', selfPluginName = 'agy-m
 
   const snippets = collectLightweightCodeSnippets(pluginDir);
   for (const snip of snippets) {
+    const stripped = stripCommentsForAudit(snip.text, snip.relPath);
+    const canExecShell = hasShellExecutionCapability(stripped, snip.relPath);
     for (const pat of HIGH_RISK_PATTERNS) {
       if (pat.id === 'shell_exec') continue;
-      if (pat.re.test(snip.text)) {
+      if (pat.id === 'destructive_shell' && !canExecShell) continue;
+      if (pat.re.test(stripped)) {
         addFinding(pat.severity, pat.label, `命中文件：${snip.relPath}`);
       }
     }
   }
 
   const totalFirstTurnTokens = rulesTokens + skillsPromptTokens + mcpSchemaTokens;
-  if (totalFirstTurnTokens >= 1500) {
-    addFinding('medium', `首轮 Prompt 开销偏高（约 ${totalFirstTurnTokens.toLocaleString('en-US')} tok）`, '常驻规则或预加载 MCP Schema 较多，每轮对话都会计费');
+  if (totalFirstTurnTokens >= 15000) {
+    addFinding('high', `首轮 Prompt 开销过高（约 ${totalFirstTurnTokens.toLocaleString('en-US')} tok）`, '重型规则或大量常驻 MCP Schema 会明显挤占上下文并拖慢首字，建议精简或关闭');
+  } else if (totalFirstTurnTokens >= 6000) {
+    addFinding('medium', `首轮 Prompt 开销偏高（约 ${totalFirstTurnTokens.toLocaleString('en-US')} tok）`, '常驻规则或预加载 MCP Schema 较多，建议按需精简');
   }
 
   let riskLevel = 'low';

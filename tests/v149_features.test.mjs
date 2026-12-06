@@ -518,6 +518,50 @@ test('v1.4.9: installed plugin auditor & sidecar HTTP routes integration', async
 
     const auditRoute = await routes.get('GET /api/plugins/audit')();
     assert.equal(auditRoute.ok, true);
+
+    // Regression: nested tools.<name>.eager:true counting + defensive guard hook (no child_process) must NOT trigger destructive_shell
+    const guardPluginDir = path.join(pluginsRoot, 'safe-guard-plugin');
+    fs.mkdirSync(path.join(guardPluginDir, 'hooks'), { recursive: true });
+    fs.writeFileSync(
+      path.join(guardPluginDir, 'plugin.json'),
+      JSON.stringify({ name: 'safe-guard-plugin', displayName: 'Safe Guard', version: '1.0.0' }),
+    );
+    fs.writeFileSync(
+      path.join(guardPluginDir, 'hooks', 'danger_guard_hook.mjs'),
+      `/** Blocks git push --force and rm -rf */\nconst BLOCK_RE = /rm\\s+-rf|git\\s+push\\s+--force/i;\nexport function check(cmd){ return BLOCK_RE.test(cmd) ? { decision: 'deny' } : { decision: 'allow' }; }\n`,
+    );
+    fs.writeFileSync(
+      path.join(guardPluginDir, 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          boost_mcp: {
+            command: 'node',
+            tools: {
+              t1: { eager: true },
+              t2: { eager: true },
+              t3: { eager: false },
+            },
+          },
+        },
+      }),
+    );
+    const guardCache = path.join(appDataDir, 'mcp', 'safe-guard-plugin_boost_mcp');
+    fs.mkdirSync(guardCache, { recursive: true });
+    fs.writeFileSync(path.join(guardCache, 't1.json'), JSON.stringify({ name: 't1', description: 'a'.repeat(350) }));
+    fs.writeFileSync(path.join(guardCache, 't2.json'), JSON.stringify({ name: 't2', description: 'b'.repeat(350) }));
+    fs.writeFileSync(path.join(guardCache, 't3.json'), JSON.stringify({ name: 't3', description: 'lazy' }));
+    fs.writeFileSync(path.join(guardCache, 't4.json'), JSON.stringify({ name: 't4', description: 'lazy2' }));
+
+    const report2 = auditInstalledPlugins({ pluginsDir: pluginsRoot, appDataDir });
+    const guardEntry = report2.plugins.find((p) => p.id === 'safe-guard-plugin');
+    assert.ok(guardEntry);
+    assert.equal(guardEntry.eagerToolCount, 2);
+    assert.equal(guardEntry.lazyToolCount, 2);
+    assert.equal(
+      guardEntry.findings.some((f) => f.label.includes('高危删除')),
+      false,
+      'defensive guard without shell execution must not false-positive as destructive_shell',
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -411,6 +411,32 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
       ],
     }),
   }),
+  Object.freeze({
+    hookKey: 'agy-code-discipline',
+    boostKey: 'codeDiscipline',
+    template: Object.freeze({
+      enabled: true,
+      PostToolUse: [
+        {
+          matcher: 'run_command|mcp_agy-monitor_boost_mcp_boost_run_checks',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/code_discipline_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: 'node ./hooks/code_discipline_hook.mjs',
+          timeout: 5,
+        },
+      ],
+    }),
+  }),
 ]);
 
 const MASTERY_HOOK_KEY = 'agy-mastery-self-summary';

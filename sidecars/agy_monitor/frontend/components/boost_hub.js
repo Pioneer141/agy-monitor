@@ -76,9 +76,10 @@ export const BOOST_ITEMS = Object.freeze([
     tier: "recommended",
     defaultEnabled: true,
     title: "工程纪律",
-    shortDesc: "先读后改、跑测交差，杜绝过度防御写废话",
+    shortDesc: "先读后改、连错熔断防盲改、标出改后未测",
     intro:
-      "纯规则开关（零 MCP、零审查开销）：强制 AI 改代码前先读源码、改完拿实测输出交差，同时抑制盲目兜底、多余校验与过度设计，少返工更省额度。",
+      "规则与本地轻钩子联动（零外依、全防封）：强制先读后改、实证跑测；同命令连错 ≥2 次自动熔断提醒查根因，并在「掌握」页标出改后未测。",
+    runtimeMode: "codeDiscipline",
   }),
   // ── 按需开启（默认关闭 · 按实际作用降序）──
   Object.freeze({
@@ -86,9 +87,9 @@ export const BOOST_ITEMS = Object.freeze([
     tier: "optional",
     defaultEnabled: false,
     title: "防误删护栏",
-    shortDesc: "本地秒级拦截高危删库强推与密钥泄露命令",
+    shortDesc: "拦截高危删库强推与提交前密钥误推",
     intro:
-      "纯本地 PreToolUse 钩子，零 Token 消耗、零云端延迟：执行命令前毫秒级拦截 rm -rf 误删、git reset --hard、强推分支及敏感密钥外传等不可逆操作。",
+      "纯本地 PreToolUse 钩子，零 Token 消耗：拦截删库强推与外传凭证，并在 git commit/push 前扫描明文密钥弹窗确认（不拦读 .env）。",
     runtimeMode: "dangerGuard",
   }),
   Object.freeze({
@@ -733,6 +734,33 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
           ? `最近瘦身：${latest.command}（${(latest.origBytes / 1024).toFixed(1)}KB → ${(latest.slimBytes / 1024).toFixed(1)}KB，完整日志已落盘可查）。`
           : "超过 8.5KB 的测试/构建/日志原生命令输出会自动折叠保留头尾与报错行，防止触发 10KB 溢盘重读。";
       }
+      return;
+    }
+
+    if (mode === "codeDiscipline") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "连错熔断与工程纪律状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const breakerCount = Number(data.breakerCount || 0);
+      const activeStreaks = Number(data.activeStreaks || 0);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "护航中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "累计连错熔断";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${breakerCount} 次`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "当前连错会话";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${activeStreaks} 个`;
+      if (runtimeSummaryEl) {
+        const latest = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+        if (latest && latest.signature) {
+          runtimeSummaryEl.textContent = `最近熔断：「${latest.signature}」连续失败 ${latest.streak || 2} 次，已自动提醒停手定位根因。`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "待命中；同一测试/构建命令连续失败 ≥2 次时自动提醒停止盲改、先做根因定位；改后未测状态同步在「掌握」页显示。"
+            : "尚未启用；开启后将启用先读后改规则、连错 ≥2 次自动熔断与改后未测联动提示。";
+        }
+      }
     }
   }
 
@@ -753,7 +781,9 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
                   ? "/api/boost/shell-snapshot-status"
                   : mode === "outputSlim"
                     ? "/api/boost/output-slim-status"
-                    : "";
+                    : mode === "codeDiscipline"
+                      ? "/api/boost/code-discipline-status"
+                      : "";
     if (!endpoint) return;
     const seq = ++runtimeReqSeq;
     if (runtimeRefreshBtn) runtimeRefreshBtn.disabled = true;
