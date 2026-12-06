@@ -33,10 +33,12 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { atomicWriteBuffer, atomicWriteJson, atomicWriteText } from './paths.mjs';
 import {
+  applyAppStorageOnboarding,
   createPosixAccountDriver,
   readAppStorageOnboarding,
   unwrapGoKeyringPayload,
 } from './account_driver_posix.mjs';
+import { completeLiveHotSwapSync } from './account_hot_swap.mjs';
 import { findAntigravityExePath } from './cdp_theme_bridge.mjs';
 import { restoreHostOpacityFallback } from './backdrop_manager.mjs';
 import { lookupAsarNode } from './hud_injector.mjs';
@@ -191,6 +193,7 @@ export const DEFAULT_ACCOUNT_SETTINGS = Object.freeze({
   quotaRefreshIntervalMin: 5,
   autoSwitchTarget: 'gemini',
   autoSwitchEnabled: false,
+  instantHotSwitch: false,
   backgroundRefreshInactive: false,
   sortBy: 'lastUsed',
   sortOrder: 'desc',
@@ -1547,7 +1550,7 @@ function computeRefreshTokenHash(refreshToken) {
  */
 export function buildCockpitCredentialPayload(
   credObj,
-  { maxBytes = WINDOWS_CRED_MAX_BLOB_BYTES, nowMs = Date.now() } = {},
+  { maxBytes = WINDOWS_CRED_MAX_BLOB_BYTES, nowMs = Date.now(), hotSwap = false, targetEmail = '' } = {},
 ) {
   if (!credObj || typeof credObj !== 'object') {
     throw new Error('凭据对象无效');
@@ -1562,11 +1565,13 @@ export function buildCockpitCredentialPayload(
     (typeof credObj.access_token === 'string' && credObj.access_token.trim()) ||
     '';
   const expiryMs = extractTokenExpiryMs(credObj);
-  const expiry = formatRfc3339Micros(expiryMs > 0 ? expiryMs : nowMs);
+  const effectiveExpiryMs = expiryMs > 0 ? expiryMs : nowMs;
+  const expiry = formatRfc3339Micros(effectiveExpiryMs);
   const idToken =
     (typeof credObj.id_token === 'string' && credObj.id_token.trim()) ||
     (typeof tok.id_token === 'string' && tok.id_token.trim()) ||
     '';
+  const resolvedEmail = sanitizeEmail(targetEmail || credObj.id_token_email || '');
 
   const basePayload = {
     token: {
@@ -1574,8 +1579,17 @@ export function buildCockpitCredentialPayload(
       token_type: 'Bearer',
       refresh_token: refreshToken,
       expiry,
+      ...(hotSwap
+        ? { expires_in: Math.max(60, Math.min(3600, Math.round((effectiveExpiryMs - nowMs) / 1000) || 3599)) }
+        : {}),
     },
     auth_method: 'consumer',
+    ...(hotSwap
+      ? {
+          writer_id: crypto.randomBytes(32).toString('base64url'),
+          ...(resolvedEmail ? { id_token_email: resolvedEmail } : {}),
+        }
+      : {}),
   };
 
   let payload = idToken ? { ...basePayload, id_token: idToken } : basePayload;
@@ -2934,6 +2948,7 @@ export function normalizeAccountSettings(raw = {}) {
     : DEFAULT_ACCOUNT_SETTINGS.autoSwitchTarget;
 
   const autoSwitchEnabled = Boolean(src.autoSwitchEnabled);
+  const instantHotSwitch = Boolean(src.instantHotSwitch);
   const backgroundRefreshInactive = Boolean(src.backgroundRefreshInactive);
 
   let rawSortBy = String(src.sortBy || DEFAULT_ACCOUNT_SETTINGS.sortBy).trim();
@@ -2949,6 +2964,7 @@ export function normalizeAccountSettings(raw = {}) {
     quotaRefreshIntervalMin: refreshMin,
     autoSwitchTarget,
     autoSwitchEnabled,
+    instantHotSwitch,
     backgroundRefreshInactive,
     sortBy,
     sortOrder,
@@ -4207,6 +4223,47 @@ export function createWindowsAccountDriver(paths, storage) {
     async detectAntigravityLaunchConfig() {
       return detectRunningAntigravityLaunch(storage);
     },
+    async applyLiveTransaction(txPath) {
+      let txObj = null;
+      try {
+        txObj = JSON.parse(await fsp.readFile(txPath, 'utf8'));
+      } catch {
+        txObj = null;
+      }
+      const preOnboarding = readAppStorageOnboarding(roamingDir);
+      try {
+        const res = await runToolJson(['--apply-switch-tx', txPath]);
+        // Clear stale credential-user-scope so live Language Server reloads the new credential cleanly
+        const scopePath = path.join(roamingDir, 'credential-user-scope');
+        await fsp.rm(scopePath, { force: true }).catch(() => {});
+
+        if (txObj?.mode === 'switch' && txObj?.onboardingSync?.email) {
+          applyAppStorageOnboarding(roamingDir, txObj.onboardingSync);
+        }
+        if (txObj?.mode === 'switch' && preOnboarding?.email && txObj?.backupFile) {
+          await atomicWriteJson(`${txObj.backupFile}.onboarding.json`, {
+            email: preOnboarding.email,
+            isGcpTos: preOnboarding.isGcpTos,
+          }).catch(() => {});
+        }
+        if (txObj?.mode === 'rollback' && txObj?.restoreBackupFile) {
+          const obBackupPath = `${txObj.restoreBackupFile}.onboarding.json`;
+          if (fs.existsSync(obBackupPath)) {
+            try {
+              const savedOb = JSON.parse(await fsp.readFile(obBackupPath, 'utf8'));
+              if (savedOb?.email) applyAppStorageOnboarding(roamingDir, savedOb);
+            } catch {
+              // non-fatal
+            }
+          }
+        }
+        return { ok: true, mode: res?.mode || txObj?.mode || 'switch' };
+      } finally {
+        if (txObj?.payloadFile) {
+          await fsp.rm(txObj.payloadFile, { force: true }).catch(() => {});
+        }
+      }
+    },
     async launchSwitchDaemon(txPath) {
       const exePath = await requireToolExe();
       // Remove any legacy VBS script left over from older versions (zero wscript.exe / zero AV flags)
@@ -4274,10 +4331,13 @@ export function createAccountManager({
   isQuotaQueryEnabled = null,
   isAntiBanEnabled = null,
   tokenRefresher,
+  hotSwapSyncFn = null,
   now = () => Date.now(),
   onBeforeHostClose,
 } = {}) {
   const activeDriver = driver || createPlatformAccountDriver(paths, storage);
+  const activeHotSwapSync =
+    typeof hotSwapSyncFn === 'function' ? hotSwapSyncFn : completeLiveHotSwapSync;
   const allowDirectCloudCodeProbe =
     typeof remoteQuotaFetcher === 'function' || allowUnsafeDirectCloudCode === true;
   const activeRemoteQuotaFetcher =
@@ -5964,6 +6024,7 @@ export function createAccountManager({
     resumePrompt = DEFAULT_RESUME_PROMPT,
     skipPreQuotaCheck = false,
     skipRelaunch = false,
+    forceRestart = false,
     extraResumeConversations = [],
   } = {}) {
     if (!activeDriver.isSupported()) {
@@ -6150,10 +6211,16 @@ export function createAccountManager({
         }
       }
 
+      const useHotSwap = !forceRestart && Boolean(index?.settings?.instantHotSwitch);
+
       // Build exact Cockpit minimal official credential payload + validate Windows 2560-byte cap
       let cockpitPayload;
       try {
-        cockpitPayload = buildCockpitCredentialPayload(targetCredForInjection, { nowMs: ts });
+        cockpitPayload = buildCockpitCredentialPayload(targetCredForInjection, {
+          nowMs: ts,
+          hotSwap: useHotSwap,
+          targetEmail: target.email,
+        });
       } catch (err) {
         return {
           ok: false,
@@ -6163,16 +6230,151 @@ export function createAccountManager({
         };
       }
 
+      const txId = `tx_${ts}_${crypto.randomBytes(4).toString('hex')}`;
+      const backupFile = path.join(paths.accountsBackupsDir, `pre_switch_${ts}_${txId.slice(-6)}.bak.dat`);
+      const payloadFile = path.join(paths.accountsDir, `switch_payload_${txId}.dat`);
+
+      const finalRtHash = computeRefreshTokenHash(extractRefreshToken(targetCredForInjection));
+      const shouldSyncOnboarding = Boolean(
+        target.onboardingAccepted === true ||
+          target.source === 'capture' ||
+          target.source === 'oauth' ||
+          Number(target.quota?.fetchedAtMs || 0) > 0,
+      );
+      const onboardingSync = shouldSyncOnboarding
+        ? {
+            email: target.email,
+            isGcpTos: typeof target.isGcpTos === 'boolean' ? target.isGcpTos : null,
+          }
+        : null;
+
+      // Instant Hot-Swap (无感秒切 · 高危): write credential in-place + wake Language Server RPC + CDP Redux sync (ZERO restart)
+      if (useHotSwap) {
+        const sealedPayload = await activeDriver.protectSecret(
+          JSON.stringify({
+            credTarget: 'gemini:antigravity',
+            credUserName: 'antigravity',
+            credPersist: 2,
+            credJson: cockpitPayload.json,
+          }),
+        );
+        await atomicWriteText(payloadFile, sealedPayload, { mode: 0o600 });
+
+        const headlessKeyPath =
+          typeof activeDriver.getHeadlessKeyPath === 'function' ? activeDriver.getHeadlessKeyPath() : '';
+        const hotTxData = {
+          id: txId,
+          mode: 'switch',
+          hotSwap: true,
+          stage: 'applying_live',
+          driverBackend: activeDriver.backend || '',
+          ...(headlessKeyPath ? { headlessKeyPath } : {}),
+          targetAccountId: target.id,
+          targetEmail: target.email,
+          previousEmail: liveInfo.email || '',
+          roamingDir: activeDriver.getRoamingDir(),
+          ...(onboardingSync ? { onboardingSync } : {}),
+          payloadFile,
+          backupFile,
+          startedAtMs: ts,
+          updatedAtMs: ts,
+        };
+        await atomicWriteJson(paths.accountSwitchTxFile, hotTxData);
+        await fsp.rm(paths.accountPendingResumeFile, { force: true }).catch(() => {});
+
+        try {
+          if (typeof activeDriver.applyLiveTransaction === 'function') {
+            await activeDriver.applyLiveTransaction(paths.accountSwitchTxFile);
+          } else if (typeof activeDriver.writeLiveCredential === 'function') {
+            await activeDriver.writeLiveCredential(cockpitPayload.json);
+            await fsp.rm(payloadFile, { force: true }).catch(() => {});
+          } else {
+            throw new Error('当前平台凭据驱动不支持无感秒切写入');
+          }
+
+          let cdpPort = 9229;
+          try {
+            const themes = await storage?.getThemes?.();
+            const p = Number(themes?.cdpPort || 9229);
+            if (Number.isInteger(p) && p >= 1024 && p <= 65535) cdpPort = p;
+          } catch {
+            // use default 9229
+          }
+
+          const syncRes = await activeHotSwapSync({
+            targetEmail: target.email,
+            previousEmail: liveInfo.email || '',
+            cdpPort,
+            paths,
+          });
+
+          hotTxData.stage = 'done';
+          hotTxData.updatedAtMs = now();
+          hotTxData.uiSynced = Boolean(syncRes?.uiSynced);
+          hotTxData.noLiveHub = Boolean(syncRes?.noLiveHub);
+          await atomicWriteJson(paths.accountSwitchTxFile, hotTxData);
+          void pruneBackups();
+
+          await withStoreLock(async () => {
+            const freshIndex = await readIndex();
+            const item = freshIndex.accounts.find((a) => a.id === id);
+            if (item) {
+              item.lastUsedAtMs = ts;
+              item.updatedAtMs = ts;
+              if (finalRtHash) item.refreshTokenHash = finalRtHash;
+              freshIndex.activeAccountId = id;
+              freshIndex.pendingSwitch = null;
+              await writeIndex(freshIndex);
+            }
+          });
+
+          try {
+            quotaClient?.notifyActivity?.();
+          } catch {
+            // ignore
+          }
+          if (syncRes?.userStatus) {
+            const norm = normalizeQuotaSummary(syncRes.userStatus, now());
+            if (norm) {
+              await syncActiveAccountQuotaFromLive({ ok: true, ...norm }, { skipAutoSwitch: true }).catch(() => {});
+            }
+          }
+
+          return {
+            ok: true,
+            switching: false,
+            hotSwapped: true,
+            transactionId: txId,
+            targetEmail: target.email,
+            modelCount: Number(syncRes?.modelCount || 0),
+            tier: String(syncRes?.tier || ''),
+            uiSynced: Boolean(syncRes?.uiSynced),
+            noLiveHub: Boolean(syncRes?.noLiveHub),
+            uiSyncReason: String(syncRes?.uiSyncReason || ''),
+            autoResumeScheduled: false,
+            autoResumeCount: 0,
+          };
+        } catch (err) {
+          await fsp.rm(payloadFile, { force: true }).catch(() => {});
+          hotTxData.stage = 'failed';
+          hotTxData.error = err?.message || String(err);
+          hotTxData.updatedAtMs = now();
+          await atomicWriteJson(paths.accountSwitchTxFile, hotTxData).catch(() => {});
+          return {
+            ok: false,
+            status: 502,
+            code: 'HOT_SWAP_FAILED',
+            error: `无感秒切失败：${err?.message || '未知错误'}（原凭据已备份，可点「回滚备份」或关闭无感秒切改用重启切号）`,
+          };
+        }
+      }
+
       const launchCfg = await activeDriver.detectAntigravityLaunchConfig();
       const isHeadlessFileDriver = activeDriver.backend === 'linux-encrypted-file';
       const shouldSkipRelaunch = Boolean(skipRelaunch || (isHeadlessFileDriver && !launchCfg?.exePath));
       if (!shouldSkipRelaunch && !launchCfg?.exePath) {
         return { ok: false, status: 500, error: '未定位到 Antigravity.exe 路径，无法自动重启' };
       }
-
-      const txId = `tx_${ts}_${crypto.randomBytes(4).toString('hex')}`;
-      const backupFile = path.join(paths.accountsBackupsDir, `pre_switch_${ts}_${txId.slice(-6)}.bak.dat`);
-      const payloadFile = path.join(paths.accountsDir, `switch_payload_${txId}.dat`);
 
       // Seal one-time switch payload with DPAPI (strict Cockpit-aligned minimal credential only)
       const sealedPayload = await activeDriver.protectSecret(
@@ -6204,20 +6406,7 @@ export function createAccountManager({
       }
 
       // Update target lastUsedAtMs, refreshTokenHash & pendingSwitch anti-mismatch tracker
-      const finalRtHash = computeRefreshTokenHash(extractRefreshToken(targetCredForInjection));
       const toolReady = await activeDriver.ensureReady?.().catch(() => null);
-      const shouldSyncOnboarding = Boolean(
-        target.onboardingAccepted === true ||
-          target.source === 'capture' ||
-          target.source === 'oauth' ||
-          Number(target.quota?.fetchedAtMs || 0) > 0,
-      );
-      const onboardingSync = shouldSyncOnboarding
-        ? {
-            email: target.email,
-            isGcpTos: typeof target.isGcpTos === 'boolean' ? target.isGcpTos : null,
-          }
-        : null;
 
       await withStoreLock(async () => {
         const freshIndex = await readIndex();
@@ -6663,15 +6852,80 @@ export function createAccountManager({
     if (backups.length === 0) {
       return { ok: false, status: 404, error: '暂无可回滚的切号备份快照' };
     }
+    const [index, liveBefore] = await Promise.all([readIndex(), readLiveEmailSafe()]);
+    const useHotSwap = Boolean(index?.settings?.instantHotSwitch);
+
+    const ts = now();
+    const txId = `rb_${ts}_${crypto.randomBytes(4).toString('hex')}`;
+    await fsp.rm(paths.accountPendingResumeFile, { force: true }).catch(() => {});
+
+    if (useHotSwap && typeof activeDriver.applyLiveTransaction === 'function') {
+      const headlessKeyPath =
+        typeof activeDriver.getHeadlessKeyPath === 'function' ? activeDriver.getHeadlessKeyPath() : '';
+      const txData = {
+        id: txId,
+        mode: 'rollback',
+        hotSwap: true,
+        stage: 'applying_live',
+        driverBackend: activeDriver.backend || '',
+        ...(headlessKeyPath ? { headlessKeyPath } : {}),
+        targetAccountId: '',
+        targetEmail: '',
+        roamingDir: activeDriver.getRoamingDir(),
+        restoreBackupFile: backups[0].path,
+        startedAtMs: ts,
+        updatedAtMs: ts,
+      };
+      await atomicWriteJson(paths.accountSwitchTxFile, txData);
+      try {
+        await activeDriver.applyLiveTransaction(paths.accountSwitchTxFile);
+        let cdpPort = 9229;
+        try {
+          const themes = await storage?.getThemes?.();
+          const p = Number(themes?.cdpPort || 9229);
+          if (Number.isInteger(p) && p >= 1024 && p <= 65535) cdpPort = p;
+        } catch {
+          // use default
+        }
+        const syncRes = await activeHotSwapSync({
+          targetEmail: '',
+          previousEmail: liveBefore?.email || '',
+          cdpPort,
+          paths,
+        });
+        txData.stage = 'done';
+        txData.updatedAtMs = now();
+        await atomicWriteJson(paths.accountSwitchTxFile, txData);
+        try {
+          quotaClient?.notifyActivity?.();
+        } catch {
+          // ignore
+        }
+        return {
+          ok: true,
+          rollingBack: false,
+          hotSwapped: true,
+          backupName: backups[0].name,
+          transactionId: txId,
+          email: String(syncRes?.email || ''),
+          uiSynced: Boolean(syncRes?.uiSynced),
+          noLiveHub: Boolean(syncRes?.noLiveHub),
+        };
+      } catch (err) {
+        txData.stage = 'failed';
+        txData.error = err?.message || String(err);
+        txData.updatedAtMs = now();
+        await atomicWriteJson(paths.accountSwitchTxFile, txData).catch(() => {});
+        return { ok: false, status: 502, error: `无感热回滚失败：${err?.message || '未知错误'}` };
+      }
+    }
+
     const launchCfg = await activeDriver.detectAntigravityLaunchConfig();
     if (!launchCfg?.exePath) {
       return { ok: false, status: 500, error: '未定位到 Antigravity 启动路径' };
     }
 
-    const ts = now();
-    const txId = `rb_${ts}_${crypto.randomBytes(4).toString('hex')}`;
     const toolReady = await activeDriver.ensureReady?.().catch(() => null);
-    await fsp.rm(paths.accountPendingResumeFile, { force: true }).catch(() => {});
 
     const txData = {
       id: txId,

@@ -51,6 +51,10 @@
 
 ## 版本更新日志（Changelog）
 
+### `v1.5.6`（2026-12-06）— 账号「无感秒切（高危）」免重启热切模式 & 修复壁纸模式下会话悬停提示窗暗色残影
+- **账号「无感秒切（高危）」免重启热切（默认关闭 · 启用前强制风险确认弹窗）**：账号页顶部栏与「账号设置」新增高危热切开关，开启前必须勾选接受风险确认；启用后，手动切号、耗尽自动切号、回滚备份与 CLI 切号均不关闭 Antigravity，直接原地安全备份并覆写系统凭据，向本地 `language_server` 发送 `HasAuthToken` 立即热重载并尝试经 CDP 刷新前端头像与模型列表（防封模式下自动锁定）。
+- **修复壁纸模式下左侧会话悬停提示窗暗色残影**：排除透明外层定位容器与空/关闭/隐藏态气泡壳，彻底消除悬停卡片圆角外漏暗角及移出后残留空白黑框问题。
+
 ### `v1.5.5`（2026-12-06）— macOS / Linux 多端与 Antigravity CLI（`agym`）全面适配、8 类精准缓存掉底归因及增强链路瘦身
 - **macOS & Linux 全端适配（零改 `app.asar` · 桌面与无桌面 SSH 全覆盖）**：新增统一平台能力表（`GET /api/platform`）与前端跨端自适应隐藏；macOS / Linux 桌面端默认采用不破 Apple 代码签名的 CDP 启动方案（自动生成 `.command` / `.sh` + `.desktop` 启动器），补齐系统通知、内存扫描、Linux 桌面代理检测、macOS `utun` 误报修复、POSIX Shell/ImageMagick 兼容，以及无桌面 Linux 服务器的 AES-256-GCM 加密文件保险库与免重启切号事务。
 - **Antigravity CLI 专属伴侣（`agym` 命令行 + 升级 `/statusline` HUD）**：新增零依赖 CLI `agym` / `agy-monitor`（`status` / `usage --drops` / `watch` / `boost` / `accounts` / `statusline` / `cdp` / `web`，其中 `web` 独立提供完整网页版控制台并在 SSH 环境提示 `ssh -L` 转发）；升级官方 `agy` 底部 `/statusline` 同步输出模型、上下文占比、缓存命中率与 `5h`/`7d` 配额。

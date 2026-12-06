@@ -145,9 +145,9 @@ function parseArgv(argv) {
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'));
-    return String(pkg.version || '1.5.5');
+    return String(pkg.version || '1.5.6');
   } catch {
-    return '1.5.5';
+    return '1.5.6';
   }
 }
 

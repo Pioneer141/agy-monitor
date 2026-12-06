@@ -401,6 +401,8 @@ export function createAccountsHub({
   const sortBtn = document.getElementById("accSortBtn");
   const sortBtnLabel = document.getElementById("accSortBtnLabel");
   const sortMenu = document.getElementById("accSortMenu");
+  const hotSwitchQuickBtn = document.getElementById("accHotSwitchQuickBtn");
+  const hotSwitchQuickTextEl = document.getElementById("accHotSwitchQuickText");
 
   // Modals
   const modals = {
@@ -410,6 +412,7 @@ export function createAccountsHub({
     remark: document.getElementById("accRemarkModal"),
     export: document.getElementById("accExportModal"),
     delete: document.getElementById("accDeleteModal"),
+    hotSwitchRisk: document.getElementById("accHotSwitchRiskModal"),
   };
 
   // Settings modal controls
@@ -420,7 +423,13 @@ export function createAccountsHub({
   const settingAutoTargetSelect = document.getElementById("accSettingAutoTargetSelect");
   const settingAutoToggleBtn = document.getElementById("accSettingAutoToggleBtn");
   const settingAutoToggleText = document.getElementById("accSettingAutoToggleText");
+  const settingHotSwitchToggleBtn = document.getElementById("accSettingHotSwitchToggleBtn");
+  const settingHotSwitchToggleText = document.getElementById("accSettingHotSwitchToggleText");
   const settingsSaveBtn = document.getElementById("accSettingsSaveBtn");
+
+  // Hot-switch risk confirmation modal controls
+  const hotSwitchRiskCheck = document.getElementById("accHotSwitchRiskCheck");
+  const hotSwitchRiskConfirmBtn = document.getElementById("accHotSwitchRiskConfirmBtn");
 
   // OAuth modal controls
   const oauthCurrentHintEl = document.getElementById("accOauthCurrentHint");
@@ -473,7 +482,9 @@ export function createAccountsHub({
   let lastNotifiedOauthMs = 0;
   let lastNotifiedAutoSwitchMs = 0;
   let draftAutoSwitchEnabled = false;
+  let draftInstantHotSwitch = false;
   let draftBgRefreshInactive = false;
+  let hotSwitchRiskSource = "quick";
   let activeRemarkAccount = null;
   let activeDeleteAccount = null;
   let activeExportPayload = { filename: "agy-account.json", jsonText: "" };
@@ -508,6 +519,7 @@ export function createAccountsHub({
       quotaRefreshIntervalMin: 5,
       autoSwitchTarget: "gemini",
       autoSwitchEnabled: false,
+      instantHotSwitch: false,
       backgroundRefreshInactive: false,
       sortBy: "lastUsed",
       sortOrder: "desc",
@@ -710,6 +722,17 @@ export function createAccountsHub({
     if (rollbackBtn) {
       rollbackBtn.hidden = !(state.supported && state.backupCount > 0);
     }
+    if (hotSwitchQuickBtn && hotSwitchQuickTextEl) {
+      const enabled = Boolean(state.settings.instantHotSwitch);
+      hotSwitchQuickBtn.classList.toggle("is-on", enabled);
+      hotSwitchQuickBtn.classList.toggle("is-off", !enabled);
+      hotSwitchQuickBtn.setAttribute("aria-pressed", String(enabled));
+      hotSwitchQuickBtn.disabled = antiBanMode || !state.supported;
+      hotSwitchQuickTextEl.textContent = enabled ? "⚡ 无感秒切已启" : "无感秒切（高危）";
+      hotSwitchQuickBtn.title = enabled
+        ? "当前已开启无感秒切（高危）：全部切号/回滚均免重启秒切，点击可关闭"
+        : "开启后无需退出/重启 Antigravity，直接实时写入凭据并热同步语言服务秒切账号（高危）";
+    }
   }
 
   function getEffectiveGroups() {
@@ -907,6 +930,7 @@ export function createAccountsHub({
       activeFilter,
       sortBy: getEffectiveSortBy(),
       sortOrder: state.settings.sortOrder,
+      instantHotSwitch: Boolean(state.settings.instantHotSwitch),
       groups,
       switchingAccountId,
       refreshing: [...refreshingIds].sort(),
@@ -1325,8 +1349,13 @@ export function createAccountsHub({
       switchBtn.disabled =
         acc.isCurrent || !acc.enabled || isSwitchBlocked || !state.supported || Boolean(switchingAccountId);
       switchBtn.appendChild(createSvgIcon("M3 6h9.5M9.5 3.2L12.5 6l-3 2.8M13 10H3.5M6.5 7.2L3.5 10l3 2.8"));
+      const isHotMode = Boolean(state.settings.instantHotSwitch);
       const switchLabel = document.createElement("span");
-      switchLabel.textContent = acc.isCurrent ? "使用中" : isSwitchingThis ? "切换中…" : "切换账号";
+      switchLabel.textContent = acc.isCurrent
+        ? "使用中"
+        : isSwitchingThis
+          ? (isHotMode ? "秒切中…" : "切换中…")
+          : (isHotMode ? "⚡ 秒切账号" : "切换账号");
       switchBtn.appendChild(switchLabel);
       switchBtn.title = acc.isCurrent
         ? "当前正使用该账号"
@@ -1336,7 +1365,9 @@ export function createAccountsHub({
             ? accStatus.code === "ACCOUNT_BANNED"
               ? "该账号已被 Google 封禁或停用，不可切换"
               : "该账号凭据已过期或缺少 RT，请先重新授权后再切换"
-            : "点击直接切换至该账号并自动重启（仅续跑真正运行中的活动会话）";
+            : isHotMode
+              ? "无感秒切模式（高危）：不退出 Antigravity，直接覆写系统凭据并热同步语言服务与前端"
+              : "点击直接切换至该账号并自动重启（仅续跑真正运行中的活动会话）";
       switchBtn.addEventListener("click", () => void handleSwitchAccountDirect(acc));
       actionsRow.appendChild(switchBtn);
 
@@ -1742,6 +1773,7 @@ export function createAccountsHub({
       importBtn,
       settingsBtn,
       sortBtn,
+      hotSwitchQuickBtn,
       rollbackBtn,
       addGroupToggleBtn,
       renewAtBtn,
@@ -1877,6 +1909,7 @@ export function createAccountsHub({
               : 5,
           autoSwitchTarget: String(data.settings.autoSwitchTarget || "gemini"),
           autoSwitchEnabled: Boolean(data.settings.autoSwitchEnabled),
+          instantHotSwitch: Boolean(data.settings.instantHotSwitch),
           backgroundRefreshInactive: Boolean(data.settings.backgroundRefreshInactive),
           sortBy: String(data.settings.sortBy || "lastUsed"),
           sortOrder: data.settings.sortOrder === "asc" ? "asc" : "desc",
@@ -2134,6 +2167,18 @@ export function createAccountsHub({
           resumePrompt: DEFAULT_RESUME_PROMPT,
         }),
       });
+      if (res?.hotSwapped) {
+        switchingAccountId = "";
+        const modelHint = Number(res.modelCount || 0) > 0 ? `，可用模型 ${res.modelCount} 个` : "";
+        const uiHint = res.noLiveHub
+          ? "（未检测到运行中的语言服务，凭据已写入）"
+          : res.uiSynced
+            ? `（界面与模型已同步${modelHint}）`
+            : `（后端已即时生效${modelHint}；未开 CDP 时左下角头像将自动轮询刷新）`;
+        onToast?.(`⚡ 已无感秒切至 ${res.targetEmail || acc.email}${uiHint}`, "success");
+        await refresh({ silent: true });
+        return;
+      }
       const count = Number(res.autoResumeCount || 0);
       onToast?.(
         count > 0
@@ -2698,11 +2743,17 @@ export function createAccountsHub({
     if (antiBanMode) return;
     if (rollbackBtn) rollbackBtn.disabled = true;
     try {
-      await requestJson("/api/accounts/rollback", {
+      const res = await requestJson("/api/accounts/rollback", {
         method: "POST",
         body: JSON.stringify({}),
       });
-      onToast?.("正在回滚至最近一次切号前备份并重启 Antigravity…", "info");
+      if (res?.hotSwapped) {
+        const emailLabel = res.email ? `（已切回 ${res.email}）` : "";
+        onToast?.(`⚡ 已无感热回滚至最近一次切号前备份${emailLabel}`, "success");
+        await refresh({ silent: true });
+      } else {
+        onToast?.("正在回滚至最近一次切号前备份并重启 Antigravity…", "info");
+      }
     } catch (err) {
       onToast?.(err?.message || "回滚失败", "error");
     } finally {
@@ -2754,6 +2805,56 @@ export function createAccountsHub({
       settingBgInactiveToggleBtn.setAttribute("aria-pressed", String(draftBgRefreshInactive));
       settingBgInactiveToggleText.textContent = draftBgRefreshInactive ? "已启用" : "已关闭";
     }
+    if (settingHotSwitchToggleBtn && settingHotSwitchToggleText) {
+      settingHotSwitchToggleBtn.classList.toggle("is-on", draftInstantHotSwitch);
+      settingHotSwitchToggleBtn.classList.toggle("is-off", !draftInstantHotSwitch);
+      settingHotSwitchToggleBtn.setAttribute("aria-pressed", String(draftInstantHotSwitch));
+      settingHotSwitchToggleText.textContent = draftInstantHotSwitch ? "已启用（高危）" : "已关闭";
+    }
+  }
+
+  function openHotSwitchRiskModal(source = "quick") {
+    if (antiBanMode || !state.supported) return;
+    hotSwitchRiskSource = source;
+    if (hotSwitchRiskCheck) hotSwitchRiskCheck.checked = false;
+    if (hotSwitchRiskConfirmBtn) hotSwitchRiskConfirmBtn.disabled = true;
+    openModal("hotSwitchRisk");
+  }
+
+  async function handleConfirmHotSwitchRisk() {
+    if (!hotSwitchRiskCheck?.checked) return;
+    if (hotSwitchRiskConfirmBtn) hotSwitchRiskConfirmBtn.disabled = true;
+    try {
+      const res = await persistSettingsPatch({ instantHotSwitch: true }, { silent: false });
+      if (res?.ok) {
+        draftInstantHotSwitch = true;
+        closeModal("hotSwitchRisk");
+        renderHeaderMeta();
+        renderSettingsAutoToggle();
+        renderAccountList({ force: true });
+        onToast?.("⚡ 已启用「无感秒切（高危）」：后续所有切号与回滚均免重启秒切", "info");
+      }
+    } finally {
+      if (hotSwitchRiskConfirmBtn) {
+        hotSwitchRiskConfirmBtn.disabled = !Boolean(hotSwitchRiskCheck?.checked);
+      }
+    }
+  }
+
+  async function handleQuickHotSwitchClick() {
+    if (antiBanMode || !state.supported) return;
+    if (state.settings.instantHotSwitch) {
+      const res = await persistSettingsPatch({ instantHotSwitch: false }, { silent: false });
+      if (res?.ok) {
+        draftInstantHotSwitch = false;
+        renderHeaderMeta();
+        renderSettingsAutoToggle();
+        renderAccountList({ force: true });
+        onToast?.("已关闭无感秒切，恢复默认安全重启切号模式", "success");
+      }
+      return;
+    }
+    openHotSwitchRiskModal("quick");
   }
 
   function syncSettingsQuotaPausedUi() {
@@ -2761,7 +2862,7 @@ export function createAccountsHub({
       settingsQuotaPausedNote.hidden = quotaQueryEnabled;
     }
     if (modals.settings) {
-      modals.settings.querySelectorAll(".acc-setting-card").forEach((card) => {
+      modals.settings.querySelectorAll(".acc-setting-card:not(.is-danger-opt)").forEach((card) => {
         card.classList.toggle("is-quota-paused", !quotaQueryEnabled);
       });
     }
@@ -2780,6 +2881,7 @@ export function createAccountsHub({
       settingAutoTargetSelect.value = state.settings.autoSwitchTarget || "gemini";
     }
     draftAutoSwitchEnabled = Boolean(state.settings.autoSwitchEnabled);
+    draftInstantHotSwitch = Boolean(state.settings.instantHotSwitch);
     draftBgRefreshInactive = Boolean(state.settings.backgroundRefreshInactive);
     renderSettingsAutoToggle();
     syncSettingsQuotaPausedUi();
@@ -2799,19 +2901,23 @@ export function createAccountsHub({
           quotaRefreshIntervalMin,
           autoSwitchTarget,
           autoSwitchEnabled: draftAutoSwitchEnabled,
+          instantHotSwitch: draftInstantHotSwitch,
           backgroundRefreshInactive: draftBgRefreshInactive,
         },
         { silent: false },
       );
       if (res?.ok) {
         closeModal("settings");
+        renderHeaderMeta();
+        renderAccountList({ force: true });
         const targetLabel = autoSwitchTarget === "gpt_claude" ? "Claude" : "Gemini";
         const refreshDesc =
           quotaRefreshIntervalMin > 0 ? `每 ${quotaRefreshIntervalMin} min 自动刷新` : "已关闭定时刷新";
         const autoDesc = draftAutoSwitchEnabled
           ? `已开启 ${targetLabel} 5h/周耗尽及额度报错自动切号`
           : "自动切号已关闭";
-        onToast?.(`设置已保存：${refreshDesc}，${autoDesc}`, "success");
+        const hotDesc = draftInstantHotSwitch ? "，无感秒切已开启" : "";
+        onToast?.(`设置已保存：${refreshDesc}，${autoDesc}${hotDesc}`, "success");
       }
     } finally {
       if (settingsSaveBtn) settingsSaveBtn.disabled = false;
@@ -2844,10 +2950,29 @@ export function createAccountsHub({
   bindClick(importBtn, openImportModal);
   bindClick(settingsBtn, openSettingsModal);
   bindClick(sortBtn, cycleSortField);
+  bindClick(hotSwitchQuickBtn, () => void handleQuickHotSwitchClick());
   bindClick(settingAutoToggleBtn, () => {
     draftAutoSwitchEnabled = !draftAutoSwitchEnabled;
     renderSettingsAutoToggle();
   });
+  bindClick(settingHotSwitchToggleBtn, () => {
+    if (draftInstantHotSwitch) {
+      draftInstantHotSwitch = false;
+      renderSettingsAutoToggle();
+      return;
+    }
+    openHotSwitchRiskModal("settings");
+  });
+  bindClick(hotSwitchRiskConfirmBtn, () => void handleConfirmHotSwitchRisk());
+  if (hotSwitchRiskCheck) {
+    const onRiskCheckChange = () => {
+      if (hotSwitchRiskConfirmBtn) {
+        hotSwitchRiskConfirmBtn.disabled = !hotSwitchRiskCheck.checked;
+      }
+    };
+    hotSwitchRiskCheck.addEventListener("change", onRiskCheckChange);
+    cleanups.push(() => hotSwitchRiskCheck.removeEventListener("change", onRiskCheckChange));
+  }
   bindClick(settingBgInactiveToggleBtn, () => {
     draftBgRefreshInactive = !draftBgRefreshInactive;
     renderSettingsAutoToggle();

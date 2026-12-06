@@ -26,11 +26,16 @@ import {
   runSwitchTransaction,
 } from '../sidecars/agy_monitor/accounts/switch_worker.mjs';
 import {
+  buildCockpitCredentialPayload,
   checkCrossAccountCollision,
   createAccountManager,
   createPlatformAccountDriver,
   ensureAccountTool,
 } from '../sidecars/agy_monitor/backend/accounts.mjs';
+import {
+  completeLiveHotSwapSync,
+  waitForHotSwappedUserStatus,
+} from '../sidecars/agy_monitor/backend/account_hot_swap.mjs';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
 
@@ -465,4 +470,178 @@ test('static pure-Node switch_worker.mjs handles taskkill/relaunch without VBS/P
     const compiled = await ensureAccountTool(compilePaths);
     assert.equal(compiled.compiled, true, compiled.reason || 'AgyAccountTool.cs failed to compile');
   }
+});
+
+test('instant hot-swap (无感秒切高危): payload writer_id, LS HasAuthToken wake, switch & rollback without restart', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hotswap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // 1. Hot-swap payload includes fresh writer_id & id_token_email within Windows 2560B cap
+  const p1 = buildCockpitCredentialPayload(
+    {
+      id_token_email: 'bob@gmail.com',
+      token: { access_token: 'ya29.abc', refresh_token: '1//rt-bob', expiry: new Date(Date.now() + 3600_000).toISOString() },
+    },
+    { hotSwap: true, targetEmail: 'bob@gmail.com' },
+  );
+  const p2 = buildCockpitCredentialPayload(
+    {
+      id_token_email: 'bob@gmail.com',
+      token: { access_token: 'ya29.abc', refresh_token: '1//rt-bob', expiry: new Date(Date.now() + 3600_000).toISOString() },
+    },
+    { hotSwap: true, targetEmail: 'bob@gmail.com' },
+  );
+  assert.ok(p1.payload.writer_id && p1.payload.writer_id.length >= 32);
+  assert.notEqual(p1.payload.writer_id, p2.payload.writer_id, 'each hot-swap must rotate writer_id');
+  assert.equal(p1.payload.id_token_email, 'bob@gmail.com');
+  assert.ok(p1.byteLength <= 2560);
+
+  // 2. waitForHotSwappedUserStatus wakes hub via HasAuthToken and resolves once GetUserStatus matches targetEmail
+  const rpcLog = [];
+  let statusPollCount = 0;
+  const waited = await waitForHotSwappedUserStatus({
+    targetEmail: 'bob@gmail.com',
+    timeoutMs: 3000,
+    pollMs: 1,
+    sleepFn: async () => {},
+    readCandidatesFn: () => [{ file: 'hub_1.json', pid: process.pid, httpPort: 50001, httpsPort: 0, csrfToken: 'tok' }],
+    isPidAliveFn: () => true,
+    callRpcFn: async (_hub, method) => {
+      rpcLog.push(method);
+      if (method === 'HasAuthToken') return { hasToken: true };
+      if (method === 'GetUserStatus') {
+        statusPollCount += 1;
+        if (statusPollCount === 1) return { userStatus: { email: 'alice@gmail.com', cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4' }] } } };
+        return {
+          userStatus: {
+            email: 'bob@gmail.com',
+            name: 'Bob',
+            userTier: { id: 'g1-pro-tier' },
+            cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Neon' }, { label: 'Claude Opus' }] },
+          },
+        };
+      }
+      return {};
+    },
+  });
+  assert.equal(waited.synced, true);
+  assert.equal(waited.email, 'bob@gmail.com');
+  assert.equal(waited.models.length, 2);
+  assert.ok(rpcLog.includes('HasAuthToken'));
+
+  // 3. completeLiveHotSwapSync degrades gracefully when no live hub exists
+  const offlineSync = await completeLiveHotSwapSync({
+    targetEmail: 'bob@gmail.com',
+    waitForStatusFn: async () => ({ synced: false, noLiveHub: true, email: '', models: [] }),
+  });
+  assert.equal(offlineSync.ok, true);
+  assert.equal(offlineSync.noLiveHub, true);
+  assert.equal(offlineSync.uiSynced, false);
+
+  // 4. End-to-end AccountManager with instantHotSwitch=true switches & rolls back WITHOUT launching restart daemon
+  const paths = resolvePaths({
+    appDataDir: path.join(root, 'appdata'),
+    geminiConfigDir: path.join(root, 'config'),
+    pluginDataDir: path.join(root, 'plugin_data'),
+  });
+  const storage = createStorage(paths);
+  let liveCred = JSON.stringify({
+    id_token_email: 'alice@gmail.com',
+    token: { access_token: 'ya29.alice', refresh_token: '1//rt-alice', expiry: new Date(Date.now() + 3600_000).toISOString() },
+  });
+  const liveApplyCalls = [];
+  const daemonCalls = [];
+  const hotSyncCalls = [];
+
+  const mockDriver = {
+    backend: 'mock-hotswap',
+    isSupported: () => true,
+    getRoamingDir: () => path.join(root, 'roaming'),
+    async ensureReady() { return { supported: true, compiled: true, exePath: 'mock.exe' }; },
+    async readLiveCredential() { return { found: true, credJson: liveCred }; },
+    async protectSecret(plain) { return Buffer.from(plain, 'utf8').toString('base64'); },
+    async unprotectSecret(b64) { return Buffer.from(b64, 'base64').toString('utf8'); },
+    async detectAntigravityLaunchConfig() { return { exePath: '', launchArgs: '', workDir: '' }; },
+    async applyLiveTransaction(txPath) {
+      const tx = JSON.parse(fs.readFileSync(txPath, 'utf8'));
+      liveApplyCalls.push(tx);
+      if (tx.mode === 'switch') {
+        const payload = JSON.parse(Buffer.from(fs.readFileSync(tx.payloadFile, 'utf8'), 'base64').toString('utf8'));
+        if (tx.backupFile) {
+          fs.mkdirSync(path.dirname(tx.backupFile), { recursive: true });
+          fs.writeFileSync(tx.backupFile, Buffer.from(liveCred, 'utf8').toString('base64'), 'utf8');
+        }
+        liveCred = payload.credJson;
+        fs.rmSync(tx.payloadFile, { force: true });
+      } else if (tx.mode === 'rollback') {
+        liveCred = Buffer.from(fs.readFileSync(tx.restoreBackupFile, 'utf8'), 'base64').toString('utf8');
+      }
+      return { ok: true, mode: tx.mode };
+    },
+    async launchSwitchDaemon(txPath) {
+      daemonCalls.push(txPath);
+      return { ok: true };
+    },
+  };
+
+  const mgr = createAccountManager({
+    paths,
+    storage,
+    driver: mockDriver,
+    hotSwapSyncFn: async (args) => {
+      hotSyncCalls.push(args);
+      return {
+        ok: true,
+        noLiveHub: false,
+        email: args.targetEmail || 'alice@gmail.com',
+        name: 'Mock',
+        tier: 'g1-pro-tier',
+        models: ['Gemini 4 Neon', 'Claude'],
+        modelCount: 2,
+        uiSynced: true,
+        uiSyncReason: '',
+      };
+    },
+  });
+
+  // Capture alice & import bob
+  await mgr.captureCurrentAccount({ remark: 'Alice' });
+  const impBob = await mgr.importAccounts({
+    rawInput: JSON.stringify({
+      email: 'bob@gmail.com',
+      token: { access_token: 'ya29.bob', refresh_token: '1//rt-bob', expiry: new Date(Date.now() + 3600_000).toISOString() },
+    }),
+  });
+  assert.equal(impBob.ok, true);
+  const listed = await mgr.listAccounts();
+  assert.equal(listed.settings.instantHotSwitch, false, 'instantHotSwitch must default to false');
+  const bobAcc = listed.accounts.find((a) => a.email === 'bob@gmail.com');
+  assert.ok(bobAcc);
+
+  // Enable instantHotSwitch
+  const setRes = await mgr.updateAccountSettings({ instantHotSwitch: true });
+  assert.equal(setRes.ok, true);
+  assert.equal(setRes.settings.instantHotSwitch, true);
+
+  // Switch to bob -> hot-swapped with ZERO restart daemon calls!
+  const swRes = await mgr.switchAccount({ accountId: bobAcc.id });
+  assert.equal(swRes.ok, true);
+  assert.equal(swRes.hotSwapped, true);
+  assert.equal(swRes.switching, false);
+  assert.equal(swRes.uiSynced, true);
+  assert.equal(swRes.modelCount, 2);
+  assert.equal(daemonCalls.length, 0, 'instant hot-swap must NOT invoke restart daemon');
+  assert.equal(liveApplyCalls.length, 1);
+  assert.equal(hotSyncCalls.length, 1);
+  assert.equal(JSON.parse(liveCred).id_token_email, 'bob@gmail.com');
+  assert.ok(JSON.parse(liveCred).writer_id, 'hot-swapped credential must contain rotated writer_id');
+
+  // Rollback -> also hot-swapped with ZERO restart daemon calls!
+  const rbRes = await mgr.rollbackLatestBackup();
+  assert.equal(rbRes.ok, true);
+  assert.equal(rbRes.hotSwapped, true);
+  assert.equal(rbRes.rollingBack, false);
+  assert.equal(daemonCalls.length, 0, 'instant rollback must NOT invoke restart daemon');
+  assert.equal(liveApplyCalls.length, 2);
+  assert.equal(JSON.parse(liveCred).id_token_email, 'alice@gmail.com');
 });

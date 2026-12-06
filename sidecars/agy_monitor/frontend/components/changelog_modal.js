@@ -13,6 +13,15 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.5.6",
+    date: "2026-12-06",
+    title: "账号「无感秒切（高危）」免重启热切模式 & 修复壁纸模式下会话悬停提示窗暗色残影",
+    items: [
+      "【账号「无感秒切（高危）」模式（账号页顶部快捷开关 + 账号设置，默认关闭）】新增免重启热切引擎（`account_hot_swap.mjs`）：启用前强制弹出高危风险确认弹窗（需勾选已知晓并接受风控与会话变更风险方可开启）；开启后，所有手动切号、耗尽自动切号、回滚备份及 `agym accounts switch` 均不退出/不重启 Antigravity，直接原地加密备份并覆写系统凭据（注入新 `writer_id`），随后向本机 `language_server` 发送 `HasAuthToken` 唤醒热重载并同步 CDP 前端状态实现秒级生效；关闭即可一键恢复传统安全重启切号。",
+      "【修复壁纸模式下左侧会话悬停提示窗残留暗色直角框】收紧宿主壁纸样式 `popupSurfaceBlock` 对 `[data-side]`、`[role=\"tooltip\"]` 与 `[data-radix-popper-content-wrapper] > *` 的匹配条件，排除透明外层定位壳以及空/隐藏/关闭态容器，根治鼠标移出左侧会话列表后偶尔残留空白暗色直角矩形及圆角外露暗角问题。",
+    ],
+  },
+  {
     version: "1.5.5",
     date: "2026-12-06",
     title: "macOS / Linux 多端与 Antigravity CLI（agym）全面适配、8 类精准缓存掉底归因及增强链路瘦身",

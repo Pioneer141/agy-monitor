@@ -4255,6 +4255,9 @@ export function createMonitorHandlers({
       if (accPolicy.blockAccounts && data.autoSwitchEnabled === true) {
         return antiBanBlock('多账号自动切号', accPolicy);
       }
+      if (accPolicy.blockAccounts && data.instantHotSwitch === true) {
+        return antiBanBlock('多账号无感秒切', accPolicy);
+      }
       const result = await accounts.updateAccountSettings(data);
       if (!result.ok) {
         return errorResponse(ResponseCtor, result.status || 400, result.error || '保存账号设置失败');
@@ -4533,6 +4536,7 @@ export function createMonitorHandlers({
       const result = await accounts.switchAccount({
         accountId: data.accountId,
         autoResume: data.autoResume !== false,
+        forceRestart: data.forceRestart === true,
         resumePrompt: typeof data.resumePrompt === 'string' ? data.resumePrompt : undefined,
       });
       if (!result.ok) {

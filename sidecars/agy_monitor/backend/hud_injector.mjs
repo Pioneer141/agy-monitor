@@ -1516,40 +1516,39 @@ div.sticky.bg-secondary:not(.pointer-events-none)::after,
   background: var(--agy-host-sticky-sidebar-veil) !important;
 }`;
 
-  const popupSurfaceBlock = liteMode
-    ? `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (Lite Mode — zero backdrop-filter blur) */
-[role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="alertdialog"],
-[role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="tooltip"],
-[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
+  const popupComposerGuard =
+    ':not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"]))';
+  const popupClosedOrEmptyGuard =
+    ':not(:empty):not([hidden]):not([aria-hidden="true"]):not([role="presentation"]):not([data-state="closed"]):not([data-closed]):not([data-ending-style]):not([data-starting-style]):not([class*="bg-transparent"]):not(:has(> :only-child:empty))';
+  const popupWrapperGuard =
+    ':not(:has(> [data-side], > [role="tooltip"], > [role="dialog"], > [role="menu"], > [role="listbox"], > [data-slot]))' +
+    ':not(:not([class*="rounded"]):has([class*="rounded"], [role="tooltip"], [data-slot*="content"]))';
+  const popupSurfaceOnlyGuard =
+    ':is([class*="rounded"], [class*="border"], [class*="bg-"], [class*="shadow"], [data-slot])';
+  const popupTargetSelectors = `[role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *)${popupClosedOrEmptyGuard},
+[role="alertdialog"]${popupClosedOrEmptyGuard},
+[role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *)${popupClosedOrEmptyGuard},
+[role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *)${popupClosedOrEmptyGuard},
+[role="tooltip"]${popupClosedOrEmptyGuard}${popupWrapperGuard},
+[data-side]${popupComposerGuard}${popupClosedOrEmptyGuard}${popupSurfaceOnlyGuard}${popupWrapperGuard},
+[data-radix-popper-content-wrapper] > *${popupComposerGuard}${popupClosedOrEmptyGuard}${popupSurfaceOnlyGuard}${popupWrapperGuard},
 [data-sonner-toast],
 .monaco-hover,
 .suggest-widget,
 .quick-input-widget,
 .agy-fastpick,
-.context-view .monaco-menu {
+.context-view .monaco-menu`;
+
+  const popupSurfaceBlock = liteMode
+    ? `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (Lite Mode — zero backdrop-filter blur) */
+${popupTargetSelectors} {
   background-color: ${popupSurfaceBg} !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   box-shadow: inset 0 1px 0 var(--agy-lite-highlight), 0 0 0 1px var(--agy-lite-border), 0 10px 28px rgba(0, 0, 0, 0.30) !important;
 }`
     : `/* Crisp high-contrast popups, dropdowns, dialogs, menus, hover widgets, and tooltips (no backdrop-filter on popups so Chromium never traps/clips nested position:fixed submenus) */
-[role="dialog"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="alertdialog"],
-[role="menu"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="listbox"]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *),
-[role="tooltip"],
-[data-side]:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
-[data-radix-popper-content-wrapper] > *:not([data-agy-composer-popup="1"]):not([data-agy-composer-popup="1"] *):not(:has(> [data-agy-composer-popup="1"])),
-[data-sonner-toast],
-.monaco-hover,
-.suggest-widget,
-.quick-input-widget,
-.agy-fastpick,
-.context-view .monaco-menu {
+${popupTargetSelectors} {
   background-color: ${popupSurfaceBg} !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;

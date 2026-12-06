@@ -799,6 +799,92 @@ export function createPosixAccountDriver(
         workDir: appPath ? path.dirname(appPath) : home,
       };
     },
+    async applyLiveTransaction(txPath) {
+      const rawTx = await fsp.readFile(txPath, 'utf8');
+      const tx = JSON.parse(rawTx);
+      if (!tx || typeof tx !== 'object') {
+        throw new Error('无效的切号事务文件');
+      }
+      const mode = String(tx.mode || 'switch');
+      const prevLive = await this.readLiveCredential().catch(() => ({ found: false, credJson: '' }));
+      const prevOnboarding = readAppStorageOnboarding(roamingDir);
+      const preSnap = {
+        credJson: prevLive?.found ? prevLive.credJson : '',
+        onboardingBackup: prevOnboarding ? { email: prevOnboarding.email, isGcpTos: prevOnboarding.isGcpTos } : null,
+      };
+      if (tx.backupFile && preSnap.credJson) {
+        try {
+          const sealedSnap = await this.protectSecret(JSON.stringify(preSnap));
+          await atomicWriteText(tx.backupFile, sealedSnap, { mode: 0o600 });
+        } catch {
+          // non-fatal backup error
+        }
+      }
+
+      try {
+        if (mode === 'rollback') {
+          if (!tx.restoreBackupFile || !fs.existsSync(tx.restoreBackupFile)) {
+            throw new Error('回滚备份快照文件不存在');
+          }
+          const cipherText = (await fsp.readFile(tx.restoreBackupFile, 'utf8')).trim();
+          const snap = JSON.parse(await this.unprotectSecret(cipherText));
+          const restoreCred =
+            String(snap?.credJson || snap?.keyring?.value || snap?.desktopFallback?.text || '').trim();
+          if (!restoreCred) {
+            throw new Error('备份快照中不包含有效凭据');
+          }
+          await this.writeLiveCredential(restoreCred);
+          if (snap?.onboardingBackup?.email) {
+            applyAppStorageOnboarding(roamingDir, snap.onboardingBackup);
+          }
+        } else {
+          if (!tx.payloadFile || !fs.existsSync(tx.payloadFile)) {
+            throw new Error('切号加密载荷文件缺失');
+          }
+          const cipherText = (await fsp.readFile(tx.payloadFile, 'utf8')).trim();
+          const payload = JSON.parse(await this.unprotectSecret(cipherText));
+          const credJson = String(payload?.credJson || '').trim();
+          if (!credJson) {
+            throw new Error('目标账号凭据内容为空');
+          }
+          if (tx.targetEmail) {
+            try {
+              const parsedCred = JSON.parse(credJson);
+              const embeddedEmail = String(parsedCred?.id_token_email || '').trim().toLowerCase();
+              if (embeddedEmail && embeddedEmail !== String(tx.targetEmail).trim().toLowerCase()) {
+                throw new Error(`防串号拦截：载荷邮箱 ${embeddedEmail} 与目标账号 ${tx.targetEmail} 不一致`);
+              }
+            } catch (e) {
+              if (e?.message?.startsWith('防串号拦截')) throw e;
+            }
+          }
+          await this.writeLiveCredential(credJson);
+          if (tx.onboardingSync?.email) {
+            applyAppStorageOnboarding(roamingDir, tx.onboardingSync);
+          }
+        }
+        tx.stage = 'applied';
+        tx.updatedAtMs = Date.now();
+        await atomicWriteText(txPath, `${JSON.stringify(tx, null, 2)}\n`, { mode: 0o600 });
+        return { ok: true, mode };
+      } catch (err) {
+        if (preSnap.credJson) {
+          await this.writeLiveCredential(preSnap.credJson).catch(() => {});
+        }
+        if (preSnap.onboardingBackup?.email) {
+          try {
+            applyAppStorageOnboarding(roamingDir, preSnap.onboardingBackup);
+          } catch {
+            // ignore
+          }
+        }
+        throw err;
+      } finally {
+        if (tx.payloadFile) {
+          await fsp.rm(tx.payloadFile, { force: true }).catch(() => {});
+        }
+      }
+    },
     async launchSwitchDaemon(txPath) {
       const baseClean = typeof cleanLaunchEnvFn === 'function' ? cleanLaunchEnvFn(env) : { ...env };
       const workerEnv = {

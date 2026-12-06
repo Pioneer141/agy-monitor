@@ -1245,6 +1245,16 @@
                 <span id="accVaultText">本地加密</span>
               </span>
               <span class="acc-count-pill" id="accCountBadge">0 个账号</span>
+              <button
+                class="acc-hotswitch-btn is-off"
+                id="accHotSwitchQuickBtn"
+                type="button"
+                aria-pressed="false"
+                title="开启后无需退出/重启 Antigravity，直接实时写入凭据并热同步语言服务秒切账号（高危）"
+              >
+                <span class="acc-hotswitch-dot" aria-hidden="true"></span>
+                <span id="accHotSwitchQuickText">无感秒切（高危）</span>
+              </button>
               <button class="acc-rollback-btn" id="accRollbackBtn" type="button" title="一键还原至最近一次切号前的加密备份快照" hidden>
                 <span>回滚备份</span>
               </button>
@@ -2881,6 +2891,25 @@
               优先切到余量最高的可用账号，并继续未完成的对话。
             </p>
           </div>
+
+          <div class="acc-setting-card is-danger-opt" id="accSettingHotSwitchCard">
+            <div class="acc-setting-sentence">
+              <span>无感秒切</span>
+              <span class="acc-risk-badge">高危</span>
+              <button
+                class="acc-setting-toggle-btn is-off"
+                id="accSettingHotSwitchToggleBtn"
+                type="button"
+                aria-pressed="false"
+              >
+                <span class="acc-toggle-dot" aria-hidden="true"></span>
+                <span id="accSettingHotSwitchToggleText">已关闭</span>
+              </button>
+            </div>
+            <p class="acc-setting-hint">
+              启用后所有手动切号、自动切号与回滚均不退出 Antigravity，直接实时覆写系统凭据并唤醒本地 Language Server / CDP 热同步秒切（启用前需确认承担风控风险）。
+            </p>
+          </div>
         </div>
         <div class="modal-footer acc-modal-footer">
           <button class="acc-cancel-btn" type="button" data-acc-modal-close="settings">取消</button>
@@ -2958,6 +2987,40 @@
         <div class="modal-footer acc-modal-footer">
           <button class="acc-cancel-btn" type="button" data-acc-modal-close="delete">取消</button>
           <button class="acc-danger-btn" id="accDeleteConfirmBtn" type="button">确认删除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 账号弹窗 8：无感秒切（高危）风险确认 -->
+    <div class="modal-overlay" id="accHotSwitchRiskModal" hidden role="dialog" aria-modal="true" aria-labelledby="accHotSwitchRiskTitle">
+      <div class="modal-backdrop" data-acc-modal-close="hotSwitchRisk"></div>
+      <div class="modal-dialog acc-modal-dialog">
+        <div class="modal-header">
+          <h3 class="modal-title" id="accHotSwitchRiskTitle">启用「无感秒切（高危）」风险确认</h3>
+          <button class="modal-close-btn" type="button" data-acc-modal-close="hotSwitchRisk" aria-label="关闭">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body acc-modal-body">
+          <p class="acc-export-warn">
+            高危提示：启用后，后续全部切号（手动切换、耗尽自动切号、回滚备份）都将跳过重启流程，在 Antigravity 运行期间直接覆写系统凭据并触发本地语言服务热重载。请务必知悉以下风险：
+          </p>
+          <ul class="acc-risk-list">
+            <li><strong>账号风控与会话校验风险</strong>：带运行中客户端直接热换凭据与外部触发 `HasAuthToken` / 前端状态注入，可能触发 Google / Antigravity 异常风控、限流或强制重新验证。</li>
+            <li><strong>进行中对话中断或归属切换</strong>：若当前存在正在生成的任务，热切后底层身份立即变化，可能导致当前轮请求失败或上下文切换至新账号。</li>
+            <li><strong>界面头像依赖 CDP 即时刷新</strong>：后端凭据与模型列表会立即生效；若未开启 CDP 端口，左下角头像/邮箱需等待客户端下次自动轮询刷新。</li>
+            <li><strong>可随时关闭与回滚</strong>：每次秒切前仍自动加密备份原凭据，如遇异常可点击「回滚备份」或随时关闭本开关恢复安全重启切号。</li>
+          </ul>
+          <label class="acc-risk-check-row">
+            <input type="checkbox" id="accHotSwitchRiskCheck" />
+            <span>我已完整阅读并知晓上述高危风险，自愿启用无感秒切并承担相应后果</span>
+          </label>
+        </div>
+        <div class="modal-footer acc-modal-footer">
+          <button class="acc-cancel-btn" type="button" data-acc-modal-close="hotSwitchRisk">取消</button>
+          <button class="acc-danger-btn" id="accHotSwitchRiskConfirmBtn" type="button" disabled>接受风险并启用</button>
         </div>
       </div>
     </div>

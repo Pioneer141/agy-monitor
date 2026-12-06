@@ -1667,6 +1667,17 @@ test('hud_injector: composer popups prevent nested double borders, never leak li
     'wallpaper .bg-background reset must not strip popup/submenu backgrounds',
   );
 
+  assert.match(
+    wpCss,
+    /\[data-side\][^\n]*:not\(:empty\)[^\n]*:not\(\[role="presentation"\]\)[^\n]*:not\(\[data-state="closed"\]\)[^\n]*:not\(\[data-closed\]\)[^\n]*:is\(\[class\*="rounded"/,
+    'wallpaper popupSurfaceBlock must never paint transparent positioner wrappers or closed/empty hover tooltip shells',
+  );
+  assert.match(
+    wpCss,
+    /\[role="tooltip"\][^\n]*:not\(:empty\)[^\n]*:not\(\[data-state="closed"\]\)[^\n]*:not\(:not\(\[class\*="rounded"\]\):has\(\[class\*="rounded"/,
+    'wallpaper [role="tooltip"] rule must exclude closed/empty/wrapper shells that cause blank dark ghost rectangles',
+  );
+
   const wpEngineSrc = buildNativeWallpaperEngineScript();
   assert.doesNotThrow(() => new Function(wpEngineSrc), 'native wallpaper engine script must compile cleanly');
   assert.match(wpEngineSrc, /engineTag/, 'wallpaper engine must hot-reload on engineTag upgrade');
