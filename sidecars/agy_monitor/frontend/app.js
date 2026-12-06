@@ -662,6 +662,16 @@ export function mountMonitorApp() {
         document.body.classList.toggle("lite-mode", liteEnabled);
         document.body.classList.toggle("is-antiban-mode", abPolicy.enabled);
         document.body.classList.toggle("is-antiban-accounts-locked", abPolicy.blockAccounts);
+        const caps = prefs.platformCapabilities;
+        if (caps && typeof caps === "object") {
+          state.platformCapabilities = caps;
+          document.body.dataset.os = caps.osFamily || "";
+          document.body.classList.toggle("is-non-win", caps.hasWindowsHost === false);
+          document.body.classList.toggle("is-no-asar", caps.supportsAsarPatch === false);
+          document.body.classList.toggle("is-no-backdrop", caps.supportsBackdrop === false);
+          document.body.classList.toggle("is-no-pet", caps.supportsDesktopPet === false);
+          document.body.classList.toggle("is-headless", Boolean(caps.isHeadless));
+        }
       }
       state.configuredRulesTokens = resolveConfiguredRulesTokens(prefs);
       components.contextPie?.setConfiguredRulesTokens?.(state.configuredRulesTokens);
@@ -978,10 +988,19 @@ export function mountMonitorApp() {
   const burnAlertJumpBtn = document.getElementById("burnAlertJumpBtn");
   const burnAlertDismissBtn = document.getElementById("burnAlertDismissBtn");
   let currentBurnAlert = null;
+  const dismissedAlertIds = new Set();
+  const dismissedDedupeUntil = new Map();
 
   function renderBurnAlertBanner(alerts) {
     if (!burnAlertBannerEl) return;
-    const list = Array.isArray(alerts) ? alerts : [];
+    const nowMs = Date.now();
+    const list = (Array.isArray(alerts) ? alerts : []).filter((a) => {
+      if (!a) return false;
+      if (a.id && dismissedAlertIds.has(a.id)) return false;
+      const key = String(a.dedupeKey || "");
+      if (key && (dismissedDedupeUntil.get(key) || 0) > nowMs) return false;
+      return true;
+    });
     const top = list[0] || null;
     currentBurnAlert = top;
     if (!top) {
@@ -1015,13 +1034,16 @@ export function mountMonitorApp() {
   if (burnAlertDismissBtn) {
     burnAlertDismissBtn.addEventListener("click", async () => {
       const id = currentBurnAlert?.id || "";
+      const dedupeKey = currentBurnAlert?.dedupeKey || "";
+      if (id) dismissedAlertIds.add(id);
+      if (dedupeKey) dismissedDedupeUntil.set(dedupeKey, Date.now() + 60 * 60_000);
       if (burnAlertBannerEl) burnAlertBannerEl.hidden = true;
       currentBurnAlert = null;
       try {
         await apiFetch("/api/alerts/dismiss", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id }),
+          body: JSON.stringify({ id, dedupeKey }),
         });
       } catch {
         // Ignore dismiss network error

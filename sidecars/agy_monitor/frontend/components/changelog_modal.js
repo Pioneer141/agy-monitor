@@ -13,6 +13,17 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.5.5",
+    date: "2026-12-06",
+    title: "macOS / Linux 多端与 Antigravity CLI（agym）全面适配、8 类精准缓存掉底归因及增强链路瘦身",
+    items: [
+      "【macOS & Linux 全端适配（零改 `app.asar` · 桌面 + 无桌面 SSH 全覆盖）】新增集中式平台能力检测（`GET /api/platform`）与前端跨端自适应布局：macOS 与 Linux 桌面端默认采用不破坏 Apple 代码签名 / 权限的 CDP 零改包方案并自动生成 `.command` / `.sh` + `.desktop` 启动器；补齐 macOS（`osascript` / `vm_stat` / `launchctl` / `utun` 误报修复）与 Linux（`notify-send` / `/proc/meminfo` / GNOME & KDE 桌面代理识别 / ImageMagick 图片瘦身 / `bash`/`zsh` 兼容）原生系统能力；无桌面 SSH Linux 自动启用 `0o600` AES-256-GCM 本地加密账号保险库与免重启事务切号。",
+      "【Antigravity CLI 专属伴侣（`agym` 命令行 + 升级 `/statusline` HUD）】新增零依赖命令行工具 `agym` / `agy-monitor`（POSIX 安装自动写入 `~/.local/bin`），支持 `status` 一屏总览、`usage --drops` 缓存掉底诊断、`watch` 实时分屏盯盘、`boost` 开关同步、`accounts` 查号/切号、`cdp` 启动器、`statusline` 桥接管理及 `web` 独立本地网页版（无桌面 SSH 自动输出 `ssh -L` 端口转发命令）；同步升级官方 `agy` CLI 底部 `/statusline` 实时显示模型、上下文占比、缓存命中率与 `5h`/`7d` 配额。",
+      "【8 类精准缓存掉底归因、烧额预警防误报与汇总 CSV 修复】将原先笼统的「前缀改动」细化为 **对话压缩（`/compact`）/ 切换模型 / 切换档位 / 空闲超时 / 异常重试 / 宿主重建 / 部分失效 / 节点穿透** 8 类真实归因；重构异常烧额预警以结合缓存命中率与单次均值排除正常高频编程误报（默认门槛上调至 `600K`、消除 0 触发审查误警），关闭横幅后 60 分钟静默且跨重启持久化防反复弹窗；同步修复汇总 CSV 导出缺少 `await` 导致仅输出表头的缺陷。",
+      "【增强规则 51% 瘦身、移除过期 4× 计费统计 & 钩子零空转优化】将注入的增强规则体量压减约 51% 降低常驻上下文开销；按官方最新计费规则移除过期的自定义子代理 4× 计费告警并替换为实时「外审 429 限流」指标；收窄大日志瘦身与命令快照匹配范围避开短命令开销，并为附件压缩钩子增加 `<1ms` 目录 `mtime` 极速短路路径。",
+    ],
+  },
+  {
     version: "1.5.0",
     date: "2026-12-06",
     title: "本地 Diff 金鱼复审、改后未测提醒与连错熔断、提交前密钥防误推扫描及插件体检精准校准",

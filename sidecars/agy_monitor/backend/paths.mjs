@@ -282,14 +282,15 @@ async function renameWithRetry(tmpPath, targetPath, attempts = 4) {
 /**
  * Atomically write raw Buffer content via sibling temp file + rename.
  */
-export async function atomicWriteBuffer(filePath, buffer) {
+export async function atomicWriteBuffer(filePath, buffer, options = {}) {
   const target = path.resolve(filePath);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
   const tmpPath = `${target}.tmp.${suffix}`;
+  const writeOpts = typeof options?.mode === 'number' ? { mode: options.mode } : undefined;
 
   try {
-    await fs.writeFile(tmpPath, buffer);
+    await fs.writeFile(tmpPath, buffer, writeOpts);
     await renameWithRetry(tmpPath, target);
   } catch (err) {
     await fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -300,9 +301,9 @@ export async function atomicWriteBuffer(filePath, buffer) {
 /**
  * Atomically write UTF-8 text via sibling temp file + rename.
  */
-export async function atomicWriteText(filePath, text) {
+export async function atomicWriteText(filePath, text, options = {}) {
   const payload = Buffer.from(String(text ?? ''), 'utf8');
-  await atomicWriteBuffer(filePath, payload);
+  await atomicWriteBuffer(filePath, payload, options);
 }
 
 /**

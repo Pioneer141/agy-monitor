@@ -672,10 +672,10 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
       makeEl('boostDetailAudit'),
       makeEl('boostDetailAuditBadge'),
       makeEl('boostDetailAuditRefreshBtn'),
-      makeEl('boostAudit4xVal'),
       makeEl('boostAuditS1Val'),
       makeEl('boostAuditS2Val'),
       makeEl('boostAuditS3Val'),
+      makeEl('boostAudit429Val'),
       makeEl('boostAuditSummary'),
       makeEl('boostDetailRuntime'),
       makeEl('boostRuntimeTitle'),
@@ -725,7 +725,6 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
             ok: true,
             level: 'warn',
             summary: '本次运行已触发 1 次 Stage 3 大模型复审',
-            customAgents: { risk4x: false, installedPlugins: 5, hits: [] },
             stage1: { total: 20, allowed: 12, escalated: 8, allowPct: 60 },
             stage2: { calls: 8, triggered: 1, rateLimited429: 0 },
             stage3: { calls: 1, falsePositives: 1, totalChars: 300851 },
@@ -893,9 +892,10 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     assert.equal(elements.get('boostDetailMedia').hidden, true);
     assert.equal(elements.get('boostDetailAudit').hidden, false);
     assert.equal(auditFetchCount, 1);
-    assert.match(elements.get('boostAudit4xVal').textContent, /安全 1×/);
     assert.match(elements.get('boostAuditS1Val').textContent, /12\/20 \(60%\)/);
+    assert.match(elements.get('boostAuditS2Val').textContent, /8 次 · 1 次报风险/);
     assert.match(elements.get('boostAuditS3Val').textContent, /1 次 \(301K 字符\)/);
+    assert.match(elements.get('boostAudit429Val').textContent, /0 次 \(正常\)/);
     elements.get('boostDetailAuditRefreshBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(auditFetchCount, 2);
@@ -1225,12 +1225,9 @@ test('ttftBoost: boost_compress_media classifies media, falls back without ffmpe
   }
 });
 
-test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429, detects 4x agents/, and exposes HTTP + MCP status', async (t) => {
+test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429, and exposes HTTP + MCP status', async (t) => {
   const { root, paths } = makeTempPaths(t);
   const fakeHome = path.join(root, 'home');
-  const pluginsRoot = path.join(paths.geminiConfigDir, 'plugins');
-  fs.mkdirSync(path.join(pluginsRoot, 'safe-plugin'), { recursive: true });
-  fs.writeFileSync(path.join(pluginsRoot, 'safe-plugin', 'plugin.json'), '{"name":"safe-plugin"}', 'utf8');
 
   const lsLogPath = path.join(root, 'language_server.log');
   fs.writeFileSync(
@@ -1251,12 +1248,10 @@ test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429
     'utf8',
   );
 
-  // 1. Clean plugins + Stage 3 false positive (and NO false-positive 429 from "1.7429296s")
-  const cleanRes = await inspectAuditTelemetry({ lsLogPath, pluginsRoot, homeDir: fakeHome });
+  // 1. Stage 3 false positive (and NO false-positive 429 from "1.7429296s")
+  const cleanRes = await inspectAuditTelemetry({ lsLogPath, homeDir: fakeHome });
   assert.equal(cleanRes.ok, true);
   assert.equal(cleanRes.level, 'warn');
-  assert.equal(cleanRes.customAgents.risk4x, false);
-  assert.equal(cleanRes.customAgents.installedPlugins, 1);
   assert.equal(cleanRes.stage1.total, 4);
   assert.equal(cleanRes.stage1.allowed, 2);
   assert.equal(cleanRes.stage1.escalated, 2);
@@ -1268,20 +1263,17 @@ test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429
   assert.equal(cleanRes.stage3.falsePositives, 1);
   assert.equal(cleanRes.stage3.totalChars, 300851);
   assert.equal(cleanRes.stage3.last.time, '03:16:59');
+  assert.doesNotMatch(cleanRes.text, /4×/);
 
-  // 2. Genuine HTTP 429 + custom plugin agents/ dir triggers danger
+  // 2. Genuine HTTP 429 triggers danger
   fs.appendFileSync(
     lsLogPath,
     '\nERROR: logging before google.Init: E1129 03:18:01.100000 28000 llm_monitor.go:725] LLM Monitor sir_flash_lite: HTTP 429 RESOURCE_EXHAUSTED\n',
     'utf8',
   );
-  fs.mkdirSync(path.join(pluginsRoot, 'risky-plugin', 'agents'), { recursive: true });
-  fs.writeFileSync(path.join(pluginsRoot, 'risky-plugin', 'agents', 'custom.md'), '# custom', 'utf8');
 
-  const dangerRes = await inspectAuditTelemetry({ lsLogPath, pluginsRoot, homeDir: fakeHome });
+  const dangerRes = await inspectAuditTelemetry({ lsLogPath, homeDir: fakeHome });
   assert.equal(dangerRes.level, 'danger');
-  assert.equal(dangerRes.customAgents.risk4x, true);
-  assert.equal(dangerRes.customAgents.hits[0].source, 'plugin:risky-plugin');
   assert.equal(dangerRes.stage2.rateLimited429, 1);
 
   // 3. HTTP route GET /api/boost/audit-status & MCP boost_audit_status tool
@@ -1926,7 +1918,7 @@ test('Gemini efficiency pack: outline search, subagent downgrade rule, thinking_
   assert.equal(reqLogs.items[0].thinkingTokens, 800);
   assert.equal(reqLogs.items[0].visibleOutput, 200);
   assert.equal(reqLogs.items[0].thinkingPct, 80);
-  assert.equal(reqLogs.items[0].cacheDropReason, 'prefix_break');
+  assert.equal(reqLogs.items[0].cacheDropReason, 'cache_evict');
   assert.equal(reqLogs.items[1].thinkingTokens, 1335);
   assert.equal(reqLogs.items[1].cacheDropReason, null);
 

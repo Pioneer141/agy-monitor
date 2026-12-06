@@ -667,6 +667,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
             scope === 'current' && targetConvId
               ? `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
                         CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
+                        COUNT(*) AS calls,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
@@ -677,6 +678,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
                  GROUP BY modelKey, phaseBucket`
               : `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
                         CASE WHEN created_at_ms < ? THEN 0 ELSE 1 END AS phaseBucket,
+                        COUNT(*) AS calls,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
@@ -707,6 +709,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
               acc = {
                 model: modelName,
                 isUnrecorded,
+                calls: 0,
                 uncachedInput: 0,
                 cacheRead: 0,
                 output: 0,
@@ -714,6 +717,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
               };
               modelAccMap.set(modelName, acc);
             }
+            acc.calls += Number(r.calls || 0);
             acc.uncachedInput += uncachedInput;
             acc.cacheRead += cacheRead;
             acc.output += output;
@@ -727,6 +731,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
               const cacheHitPct = totalIn > 0 ? Math.round((acc.cacheRead / totalIn) * 100) : 0;
               return {
                 model: acc.model,
+                calls: acc.calls,
                 totalTokens,
                 estimatedCostUsd: acc.isUnrecorded ? null : Number(acc.costUsd.toFixed(4)),
                 isUnpriced: acc.isUnrecorded,
@@ -1718,10 +1723,24 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       items = unionRows.map((r) => (r.row_kind === 'audit' ? mapAuditRow(r) : mapStepRow(r)));
     }
 
-    // Annotate sharp cache drops (3-way + host_restart attribution), resolving cross-page predecessors from SQLite when needed.
+    // Annotate sharp cache drops with granular root-cause attribution (model_switch, compact_reset,
+    // tier_switch, error_retry, idle_ttl, host_restart, prefix_break, cache_evict), resolving cross-page
+    // predecessors and intervening CHECKPOINT/ERROR_MESSAGE steps from SQLite when needed.
+    const extractThinkingTier = (rawModel, reqLabel) => {
+      const label = typeof reqLabel === 'string' ? reqLabel.trim() : '';
+      const labelMatch = label.match(/\((xhigh|high|medium|low|minimal|max)\)\s*$/i);
+      if (labelMatch) return labelMatch[1].toLowerCase();
+      const model = typeof rawModel === 'string' ? rawModel.trim() : '';
+      const modelMatch = model.match(/-(xhigh|high|medium|low|minimal|max)$/i);
+      if (modelMatch) return modelMatch[1].toLowerCase();
+      return '';
+    };
+
+    const fmtK = (tok) => (tok >= 1000 ? `${Math.round(tok / 1000)}K` : `${tok} tok`);
+
     const prevStmt = db.prepare(
-      `SELECT conv_id, step_index, created_at_ms, model, ${upstreamSelect},
-              input_tokens, cache_read_tokens
+      `SELECT conv_id, step_index, created_at_ms, model, ${upstreamSelect}, ${requestedLabelSelect},
+              input_tokens, cache_read_tokens, ${statusSelect}, ${errorSelect}
        FROM step_ledger
        WHERE conv_id = ?
          AND step_type = 'PLANNER_RESPONSE'
@@ -1729,6 +1748,15 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
          AND (created_at_ms < ? OR (created_at_ms = ? AND step_index < ?))
        ORDER BY created_at_ms DESC, step_index DESC
        LIMIT 1`
+    );
+
+    const betweenEventsStmt = db.prepare(
+      `SELECT DISTINCT step_type
+       FROM step_ledger
+       WHERE conv_id = ?
+         AND step_index > ?
+         AND step_index < ?
+         AND step_type IN ('CHECKPOINT', 'ERROR_MESSAGE')`
     );
 
     let cacheDropCount = 0;
@@ -1757,12 +1785,27 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
             const pCache = Number(prevRow.cache_read_tokens || 0);
             const pTot = pIn + pCache;
             if (pTot >= 20_000) {
+              const pRawModel = typeof prevRow.model === 'string' && prevRow.model.trim() ? prevRow.model.trim() : null;
+              const pRawUpstream =
+                typeof prevRow.upstream_model === 'string' && prevRow.upstream_model.trim()
+                  ? prevRow.upstream_model.trim()
+                  : null;
+              const pReqLabel =
+                typeof prevRow.requested_model_label === 'string' && prevRow.requested_model_label.trim()
+                  ? prevRow.requested_model_label.trim()
+                  : null;
+              const pErr = typeof prevRow.error_text === 'string' ? prevRow.error_text.trim() : '';
+              const pStatus = classifyRequestStatus('PLANNER_RESPONSE', prevRow.status, pErr).status;
               prev = {
+                stepIndex: Number(prevRow.step_index || 0),
                 createdAtMs: Number(prevRow.created_at_ms || 0),
-                model: prevRow.upstream_model || prevRow.model || '',
-                upstreamModel: prevRow.upstream_model || null,
+                model: pRawUpstream || pRawModel || '',
+                upstreamModel: pRawUpstream,
+                requestedModel: pRawModel,
+                requestedModelLabel: pReqLabel,
                 totalInput: pTot,
                 cacheHitPct: Math.round((pCache / pTot) * 100),
+                status: pStatus,
               };
             }
           }
@@ -1776,21 +1819,56 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         prev.cacheHitPct - cur.cacheHitPct >= 50;
       if (!sharpDrop) continue;
 
+      let hasBetweenCheckpoint = false;
+      let hasBetweenError = false;
+      if (cur.convId && Number.isFinite(prev.stepIndex) && cur.stepIndex > prev.stepIndex + 1) {
+        try {
+          const evRows = betweenEventsStmt.all(cur.convId, prev.stepIndex, cur.stepIndex);
+          for (const ev of evRows) {
+            if (ev.step_type === 'CHECKPOINT') hasBetweenCheckpoint = true;
+            else if (ev.step_type === 'ERROR_MESSAGE') hasBetweenError = true;
+          }
+        } catch {
+          // Ignore intervening event lookup error
+        }
+      }
+
       const gapMs = Math.max(0, cur.createdAtMs - prev.createdAtMs);
       const gapMin = Math.max(1, Math.round(gapMs / 60_000));
       cur.cacheDropGapMin = gapMin;
-      if ((prev.upstreamModel || prev.model) !== (cur.upstreamModel || cur.model)) {
+
+      const prevEffModel = prev.upstreamModel || prev.model || '';
+      const curEffModel = cur.upstreamModel || cur.model || '';
+      const prevTier = extractThinkingTier(prev.requestedModel, prev.requestedModelLabel);
+      const curTier = extractThinkingTier(cur.requestedModel, cur.requestedModelLabel);
+
+      if (prevEffModel !== curEffModel) {
         cur.cacheDropReason = 'model_switch';
-        cur.cacheDropDetail = `切换模型导致缓存重建`;
+        cur.cacheDropDetail = `切换模型导致缓存重建（${prevEffModel || '未知'} → ${curEffModel || '未知'}）`;
+      } else if (hasBetweenCheckpoint) {
+        cur.cacheDropReason = 'compact_reset';
+        cur.cacheDropDetail = `上下文压缩（/compact）重建前缀（${fmtK(prev.totalInput)} → ${fmtK(cur.totalInput)}）`;
+      } else if (prevTier && curTier && prevTier !== curTier) {
+        cur.cacheDropReason = 'tier_switch';
+        cur.cacheDropDetail = `同模型切换思考档位，缓存池不互通（${prevTier} → ${curTier}）`;
+      } else if (cur.status === 'error') {
+        cur.cacheDropReason = 'error_retry';
+        cur.cacheDropDetail = `本次请求异常或被拦截，未命中缓存`;
       } else if (gapMs > 5 * 60_000) {
         cur.cacheDropReason = 'idle_ttl';
-        cur.cacheDropDetail = `空闲 ${gapMin}m 超过缓存保活期`;
-      } else if (gapMs > 2 * 60_000 && cur.totalInput < prev.totalInput * 0.55) {
+        cur.cacheDropDetail = `空闲 ${gapMin}m 超过服务端缓存保活期`;
+      } else if (prev.status === 'error' || hasBetweenError) {
+        cur.cacheDropReason = 'error_retry';
+        cur.cacheDropDetail = `上轮异常报错后重试，导致缓存失效`;
+      } else if (cur.totalInput < prev.totalInput * 0.55) {
         cur.cacheDropReason = 'host_restart';
-        cur.cacheDropDetail = `上下文突降或宿主/服务重建`;
-      } else {
+        cur.cacheDropDetail = `上下文骤降（${fmtK(prev.totalInput)} → ${fmtK(cur.totalInput)}），疑似回溯或宿主重建`;
+      } else if (cur.cacheRead > 0) {
         cur.cacheDropReason = 'prefix_break';
-        cur.cacheDropDetail = `活跃期内前缀变动（规则/工具/路由跳变）`;
+        cur.cacheDropDetail = `仅命中前 ${fmtK(cur.cacheRead)}（${cur.cacheHitPct}%），后续历史前缀失效或分片被驱逐`;
+      } else {
+        cur.cacheDropReason = 'cache_evict';
+        cur.cacheDropDetail = `活跃期内缓存归零（多为服务端切节点/KV驱逐，偶见规则或工具变更）`;
       }
       cacheDropCount += 1;
     }
@@ -2735,15 +2813,19 @@ function escapeCsvCell(val) {
 
 const DROP_REASON_ZH = {
   model_switch: '切换模型',
+  tier_switch: '切换档位',
+  compact_reset: '对话压缩',
   idle_ttl: '空闲超时',
-  host_restart: '宿主/服务重建',
-  prefix_break: '前缀变动',
+  error_retry: '异常重试',
+  host_restart: '宿主重建',
+  prefix_break: '部分失效',
+  cache_evict: '节点穿透',
 };
 
 /**
  * Build UTF-8 BOM CSV export for usage summary or per-request logs.
  */
-export function buildUsageExportCsv(cacheDbPath, opts = {}) {
+export async function buildUsageExportCsv(cacheDbPath, opts = {}) {
   const mode = opts.mode === 'summary' ? 'summary' : 'requests';
   const scope = opts.scope === 'global' ? 'global' : 'current';
   const range = ['today', '7d', '30d'].includes(opts.range) ? opts.range : 'today';
@@ -2754,7 +2836,7 @@ export function buildUsageExportCsv(cacheDbPath, opts = {}) {
 
   const lines = [];
   if (mode === 'summary') {
-    const snap = queryTelemetrySnapshot(cacheDbPath, {
+    const snap = await queryTelemetrySnapshot(cacheDbPath, null, null, {
       scope,
       range,
       convId: scope === 'current' ? convId : '',
@@ -2780,8 +2862,8 @@ export function buildUsageExportCsv(cacheDbPath, opts = {}) {
     for (const m of models) {
       lines.push(
         [
-          m.id || m.label || '',
-          m.calls ?? 0,
+          m.model || m.id || m.label || '',
+          m.calls ?? m.auditMeta?.calls ?? 0,
           m.totalTokens ?? 0,
           m.uncachedInput ?? 0,
           m.cacheRead ?? 0,

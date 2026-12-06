@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -14,7 +16,7 @@ export const DEFAULT_NOTIFY_CONFIG = Object.freeze({
   webhookChannel: 'feishu',
   webhookUrl: '',
   webhookSecret: '',
-  burnThresholdK: 300,
+  burnThresholdK: 600,
   events: Object.freeze({
     taskDone: true,
     waitingApproval: true,
@@ -228,16 +230,65 @@ function escapePsSingleQuoted(str) {
 /**
  * Send a best-effort non-blocking Windows desktop Toast/Balloon notification (zero external deps).
  */
-export function sendWindowsDesktopNotification(title, body, { force = false } = {}) {
-  if (process.platform !== 'win32') return false;
-  if (process.env.AGY_DISABLE_DESKTOP_NOTIFY === '1' || process.env.NODE_TEST_CONTEXT) return false;
+export function sendWindowsDesktopNotification(
+  title,
+  body,
+  { force = false, platform = process.platform, env = process.env, execFileFn = execFile } = {},
+) {
+  if (env?.AGY_DISABLE_DESKTOP_NOTIFY === '1' || (process.env.NODE_TEST_CONTEXT && execFileFn === execFile)) return false;
   const now = Date.now();
   if (!force && (desktopNotifyInFlight || now - lastDesktopNotifyAtMs < 4000)) return false;
+
+  const cleanTitle = String(title || 'AGY 控制台')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .slice(0, 120);
+  const cleanBody = String(body || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .slice(0, 220);
+
+  if (platform === 'darwin') {
+    desktopNotifyInFlight = true;
+    lastDesktopNotifyAtMs = now;
+    const script = `display notification ${JSON.stringify(cleanBody)} with title ${JSON.stringify(cleanTitle)}`;
+    try {
+      execFileFn('/usr/bin/osascript', ['-e', script], { timeout: 6000 }, () => {
+        desktopNotifyInFlight = false;
+      });
+      return true;
+    } catch {
+      desktopNotifyInFlight = false;
+      return false;
+    }
+  }
+
+  if (platform === 'linux') {
+    if (!env?.DISPLAY && !env?.WAYLAND_DISPLAY) return false;
+    desktopNotifyInFlight = true;
+    lastDesktopNotifyAtMs = now;
+    try {
+      execFileFn(
+        'notify-send',
+        ['--app-name=AGY 控制台', '--urgency=normal', '--expire-time=5000', '--', cleanTitle, cleanBody],
+        { timeout: 6000 },
+        () => {
+          desktopNotifyInFlight = false;
+        },
+      );
+      return true;
+    } catch {
+      desktopNotifyInFlight = false;
+      return false;
+    }
+  }
+
+  if (platform !== 'win32') return false;
   desktopNotifyInFlight = true;
   lastDesktopNotifyAtMs = now;
 
-  const safeTitle = escapePsSingleQuoted(title || 'AGY 控制台');
-  const safeBody = escapePsSingleQuoted(body || '');
+  const safeTitle = escapePsSingleQuoted(cleanTitle);
+  const safeBody = escapePsSingleQuoted(cleanBody);
   const psScript = [
     "$ErrorActionPreference='SilentlyContinue';",
     'Add-Type -AssemblyName System.Windows.Forms;',
@@ -254,7 +305,7 @@ export function sendWindowsDesktopNotification(title, body, { force = false } = 
   ].join(' ');
 
   try {
-    execFile(
+    execFileFn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
       { windowsHide: true, timeout: 9000 },
@@ -269,6 +320,8 @@ export function sendWindowsDesktopNotification(title, body, { force = false } = 
   }
 }
 
+export const sendDesktopNotification = sendWindowsDesktopNotification;
+
 /**
  * Detect real-time burn anomalies directly from telemetry_cache.db (read-only).
  * Returns an array of structured anomalies:
@@ -278,7 +331,7 @@ export function sendWindowsDesktopNotification(title, body, { force = false } = 
  */
 export function detectBurnAnomaliesFromDb(
   cacheDbPath,
-  { nowMs = Date.now(), burnThresholdK = 300 } = {},
+  { nowMs = Date.now(), burnThresholdK = DEFAULT_NOTIFY_CONFIG.burnThresholdK } = {},
 ) {
   if (!cacheDbPath) return [];
   let db = null;
@@ -293,7 +346,7 @@ export function detectBurnAnomaliesFromDb(
   try {
     const cutoff5m = Math.max(0, nowMs - 5 * 60_000);
     const cutoff10m = Math.max(0, nowMs - 10 * 60_000);
-    const thresholdTokens = Math.max(50_000, Math.round(Number(burnThresholdK || 300) * 1000));
+    const thresholdTokens = Math.max(50_000, Math.round(Number(burnThresholdK || DEFAULT_NOTIFY_CONFIG.burnThresholdK) * 1000));
 
     // 1. Short-window uncached burn spike per conversation
     const burnRows = db
@@ -315,10 +368,20 @@ export function detectBurnAnomaliesFromDb(
 
     for (const r of burnRows) {
       const uncached = Number(r.uncached_in || 0);
+      const cacheRead = Number(r.cache_read || 0);
       const outTok = Number(r.out_tok || 0);
       const calls = Number(r.calls || 0);
       const effectiveBurn = uncached + outTok;
       if (effectiveBurn >= thresholdTokens && calls >= 2) {
+        const totalIn = uncached + cacheRead;
+        const cacheHitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
+        const avgBurnPerCall = effectiveBurn / calls;
+        // Normal fast multi-tool coding with healthy Prompt Cache (>=65% hit & modest per-call delta)
+        // is NOT a burn anomaly unless total 5-minute burn reaches an extreme runaway level (>=3x).
+        const isHealthyFastCoding =
+          cacheHitPct >= 65 && avgBurnPerCall < 80_000 && effectiveBurn < thresholdTokens * 3;
+        if (isHealthyFastCoding) continue;
+
         const kBurn = Math.round(effectiveBurn / 1000);
         anomalies.push({
           kind: 'burn_spike',
@@ -326,8 +389,8 @@ export function detectBurnAnomaliesFromDb(
           convId: String(r.conv_id || ''),
           dedupeKey: `burn_spike:${r.conv_id}`,
           title: '异常烧额预警',
-          message: `5 分钟内未命中输入+输出突增 ${kBurn}K tok（${calls} 次请求），请检查是否触发缓存击穿或长上下文复盘`,
-          metrics: { uncached, outTok, calls, effectiveBurn },
+          message: `5 分钟内未命中输入+输出突增 ${kBurn}K tok（${calls} 次请求，缓存命中 ${cacheHitPct}%），请检查是否触发缓存击穿或长上下文复盘`,
+          metrics: { uncached, cacheRead, cacheHitPct, outTok, calls, effectiveBurn },
           detectedAtMs: Number(r.latest_ms || nowMs),
         });
       }
@@ -379,7 +442,7 @@ export function detectBurnAnomaliesFromDb(
              FROM safety_audit_ledger
              WHERE created_at_ms >= ?
              GROUP BY conv_id
-             HAVING trig_calls >= 3 OR audit_tokens >= 180000
+             HAVING trig_calls >= 3
              ORDER BY trig_calls DESC, audit_tokens DESC
              LIMIT 1`,
           )
@@ -425,20 +488,73 @@ export function detectBurnAnomaliesFromDb(
 export function createAlertNotifier({
   cacheDbPath,
   getPrefs,
+  stateFile = '',
   onPetAlertBubble = null,
   webhookSender = postWebhookJson,
   desktopSender = sendWindowsDesktopNotification,
-  cooldownMs = 5 * 60_000,
+  cooldownMs = 30 * 60_000,
+  dismissSnoozeMs = 60 * 60_000,
   alertTtlMs = 20 * 60_000,
 } = {}) {
   const activeAlerts = new Map(); // id -> alert object
   const cooldownMap = new Map(); // dedupeKey -> lastSentMs
+  const dismissedMap = new Map(); // dedupeKey -> { untilMs, dismissedLatestMs }
   let latestPetBubble = null;
   let lastEvalAtMs = 0;
   let prevRunningIds = new Set();
   let prevWaitingIds = new Set();
   let lifecycleInitialized = false;
   let lastWebhookStatus = { ok: null, atMs: 0, error: '', eventType: '' };
+
+  function loadPersistedDismissals() {
+    if (!stateFile) return;
+    try {
+      if (!fs.existsSync(stateFile)) return;
+      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const entries = parsed?.dismissed && typeof parsed.dismissed === 'object' ? parsed.dismissed : {};
+      const nowMs = Date.now();
+      for (const [k, v] of Object.entries(entries)) {
+        const untilMs = Number(v?.untilMs || 0);
+        const dismissedLatestMs = Number(v?.dismissedLatestMs || 0);
+        if (untilMs > nowMs || (dismissedLatestMs > 0 && nowMs - dismissedLatestMs < 24 * 3600_000)) {
+          dismissedMap.set(k, { untilMs, dismissedLatestMs });
+        }
+      }
+    } catch {
+      // Ignore malformed dismiss state
+    }
+  }
+
+  function persistDismissals(nowMs = Date.now()) {
+    if (!stateFile) return;
+    try {
+      const obj = {};
+      for (const [k, v] of dismissedMap.entries()) {
+        if (v.untilMs > nowMs || (v.dismissedLatestMs > 0 && nowMs - v.dismissedLatestMs < 24 * 3600_000)) {
+          obj[k] = v;
+        } else {
+          dismissedMap.delete(k);
+        }
+      }
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      const tmp = `${stateFile}.${process.pid}.${nowMs}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ dismissed: obj, updatedAtMs: nowMs }, null, 2), 'utf8');
+      try {
+        fs.renameSync(tmp, stateFile);
+      } catch {
+        fs.writeFileSync(stateFile, JSON.stringify({ dismissed: obj, updatedAtMs: nowMs }, null, 2), 'utf8');
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // Non-fatal persistence failure
+    }
+  }
+
+  loadPersistedDismissals();
 
   function pruneExpired(nowMs = Date.now()) {
     for (const [id, alert] of activeAlerts.entries()) {
@@ -456,6 +572,17 @@ export function createAlertNotifier({
     return prev > 0 && nowMs - prev < cooldownMs;
   }
 
+  function isDismissed(dedupeKey, detectedAtMs, nowMs) {
+    if (!dedupeKey) return false;
+    const entry = dismissedMap.get(dedupeKey);
+    if (!entry) return false;
+    if (entry.untilMs > nowMs) return true;
+    if (detectedAtMs > 0 && entry.dismissedLatestMs > 0 && detectedAtMs <= entry.dismissedLatestMs) {
+      return true;
+    }
+    return false;
+  }
+
   async function dispatchEvent({
     kind,
     eventType,
@@ -465,9 +592,11 @@ export function createAlertNotifier({
     dedupeKey,
     title,
     message,
+    detectedAtMs = 0,
     showBanner = true,
     nowMs = Date.now(),
   }) {
+    if (dedupeKey && isDismissed(dedupeKey, detectedAtMs, nowMs)) return null;
     if (dedupeKey && isInCooldown(dedupeKey, nowMs)) return null;
     if (dedupeKey) cooldownMap.set(dedupeKey, nowMs);
 
@@ -483,6 +612,8 @@ export function createAlertNotifier({
       severity,
       convId,
       convTitle,
+      dedupeKey: dedupeKey || '',
+      detectedAtMs: Number(detectedAtMs || nowMs),
       title,
       message: fullMessage,
       createdAtMs: nowMs,
@@ -565,6 +696,10 @@ export function createAlertNotifier({
 
     const prefs = typeof getPrefs === 'function' ? await getPrefs().catch(() => ({})) : {};
     const notify = normalizeNotifyConfig(prefs?.notify);
+    if (!notify.burnAlertEnabled) {
+      activeAlerts.clear();
+      latestPetBubble = null;
+    }
     if (!notify.burnAlertEnabled && !(notify.webhookEnabled && notify.events.burnAlert)) {
       return [];
     }
@@ -586,6 +721,7 @@ export function createAlertNotifier({
         dedupeKey: item.dedupeKey,
         title: item.title,
         message: item.message,
+        detectedAtMs: item.detectedAtMs,
         showBanner: true,
         nowMs,
       });
@@ -702,12 +838,48 @@ export function createAlertNotifier({
     return [...activeAlerts.values()].sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
   }
 
-  function dismissAlert(id) {
-    if (!id) {
+  function recordDismissalForAlert(alert, nowMs) {
+    const key = String(alert?.dedupeKey || '').trim();
+    if (!key) return;
+    const prev = dismissedMap.get(key);
+    dismissedMap.set(key, {
+      untilMs: Math.max(Number(prev?.untilMs || 0), nowMs + dismissSnoozeMs),
+      dismissedLatestMs: Math.max(Number(prev?.dismissedLatestMs || 0), Number(alert?.detectedAtMs || nowMs)),
+    });
+    cooldownMap.set(key, nowMs);
+  }
+
+  function dismissAlert(id, { nowMs = Date.now(), dedupeKey = '' } = {}) {
+    const cleanId = String(id || '').trim();
+    const cleanKey = String(dedupeKey || '').trim();
+    if (!cleanId && !cleanKey) {
+      for (const alert of activeAlerts.values()) {
+        recordDismissalForAlert(alert, nowMs);
+      }
       activeAlerts.clear();
+      latestPetBubble = null;
+      persistDismissals(nowMs);
       return { ok: true, remaining: 0 };
     }
-    activeAlerts.delete(String(id));
+    const target = cleanId ? activeAlerts.get(cleanId) : null;
+    const resolvedKey = cleanKey || target?.dedupeKey || '';
+    if (target) {
+      recordDismissalForAlert(target, nowMs);
+      activeAlerts.delete(cleanId);
+    }
+    if (resolvedKey) {
+      recordDismissalForAlert({ dedupeKey: resolvedKey, detectedAtMs: target?.detectedAtMs || nowMs }, nowMs);
+      for (const [aid, alert] of activeAlerts.entries()) {
+        if (alert?.dedupeKey === resolvedKey) {
+          recordDismissalForAlert(alert, nowMs);
+          activeAlerts.delete(aid);
+        }
+      }
+    }
+    if (latestPetBubble && (!cleanId || latestPetBubble.id === cleanId)) {
+      latestPetBubble = null;
+    }
+    persistDismissals(nowMs);
     return { ok: true, remaining: activeAlerts.size };
   }
 

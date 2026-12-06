@@ -1565,6 +1565,7 @@ export function createThemeStudio({
                 { port: cdpPort }
               );
         } else {
+          const nonWin = cdp.osFamily === "macos" || cdp.osFamily === "linux";
           backdropStatusHint.textContent = isWsl
             ? tr(
                 "backdrop.descCdpWaitWsl",
@@ -1572,12 +1573,19 @@ export function createThemeStudio({
                 "Quit on Windows and run \"{path}\" to activate.",
                 { path: launcherCmdPath || quickCmd, port: cdpPort }
               )
-            : tr(
-                "backdrop.descCdpWait",
-                "完全退出软件后，双击快捷方式「{path}」启动即可生效。",
-                "Quit and launch via \"{path}\" to activate.",
-                { path: launcherCmdPath || quickCmd, port: cdpPort }
-              );
+            : nonWin
+              ? tr(
+                  "backdrop.descCdpWaitPosix",
+                  "完全退出软件后，在终端运行右侧命令或打开启动器「{path}」即可生效。",
+                  "Quit Antigravity, then run the launch command in Terminal or open \"{path}\" to activate.",
+                  { path: launcherCmdPath || quickCmd, port: cdpPort }
+                )
+              : tr(
+                  "backdrop.descCdpWait",
+                  "完全退出软件后，双击快捷方式「{path}」启动即可生效。",
+                  "Quit and launch via \"{path}\" to activate.",
+                  { path: launcherCmdPath || quickCmd, port: cdpPort }
+                );
         }
       } else if (running) {
         backdropStatusHint.textContent = tr(
@@ -1587,12 +1595,20 @@ export function createThemeStudio({
           { count: trackedCount, alpha: alphaPct }
         );
       } else if (isolated && quickCmd) {
-        backdropStatusHint.textContent = tr(
-          "backdrop.descIsolated",
-          "官方插件进程在隔离沙箱中；复制右侧启动命令（Win+R）或双击「{path}」启动一次即可常驻托盘。",
-          "Sidecar runs inside an isolated sandbox; copy & run the launch command (Win+R) or double-click \"{path}\" once.",
-          { path: launcherCmdPath || quickCmd }
-        );
+        const nonWin = cdp.osFamily === "macos" || cdp.osFamily === "linux";
+        backdropStatusHint.textContent = nonWin
+          ? tr(
+              "backdrop.descIsolatedPosix",
+              "请复制右侧启动命令在终端运行，或双击启动器「{path}」以 CDP 模式启动 Antigravity。",
+              "Copy and run the launch command in Terminal, or open \"{path}\" to start in CDP mode.",
+              { path: launcherCmdPath || quickCmd }
+            )
+          : tr(
+              "backdrop.descIsolated",
+              "官方插件进程在隔离沙箱中；复制右侧启动命令（Win+R）或双击「{path}」启动一次即可常驻托盘。",
+              "Sidecar runs inside an isolated sandbox; copy & run the launch command (Win+R) or double-click \"{path}\" once.",
+              { path: launcherCmdPath || quickCmd }
+            );
       } else {
         backdropStatusHint.textContent = tr(
           "backdrop.descAuto",
@@ -2961,10 +2977,14 @@ export function createThemeStudio({
           copied = false;
         }
       }
+      const cdpOs = state.backdropStatus?.cdp?.osFamily || (typeof document !== "undefined" ? document.body?.dataset?.os : "");
+      const isNonWinCdp = cdpOs === "macos" || cdpOs === "linux";
       onToast?.(
         copied
           ? (isCdp
-              ? tr("backdrop.cdpCmdCopied", "已复制 CDP 启动命令：完全退出 Antigravity 后按 Win+R 粘贴运行即可", "CDP command copied: fully quit Antigravity, then paste in Win+R")
+              ? (isNonWinCdp
+                  ? tr("backdrop.cdpCmdCopiedPosix", "已复制 CDP 启动命令：完全退出 Antigravity 后在终端粘贴运行即可", "CDP command copied: fully quit Antigravity, then paste & run in Terminal")
+                  : tr("backdrop.cdpCmdCopied", "已复制 CDP 启动命令：完全退出 Antigravity 后按 Win+R 粘贴运行即可", "CDP command copied: fully quit Antigravity, then paste in Win+R"))
               : tr("backdrop.cmdCopied", "已复制启动命令：按 Win+R 粘贴运行即可启动", "Launch command copied: press Win+R, paste & run"))
           : tr("backdrop.cmdCopyFailed", "复制失败，请手工运行：{cmd}", "Copy failed; run manually: {cmd}", { cmd }),
         copied ? "success" : "info"

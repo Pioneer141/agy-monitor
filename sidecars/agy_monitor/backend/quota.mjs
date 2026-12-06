@@ -647,11 +647,19 @@ export function buildStatusLineBridgeScript(outputJsonPath) {
     '  const cw = data.context_window || {};',
     '  const inTok = Number(cw.total_input_tokens) || 0;',
     '  const outTok = Number(cw.total_output_tokens) || 0;',
+    '  const maxCtx = Number(cw.context_window_size || cw.max_context_tokens) || 0;',
     '  const cur = cw.current_usage || {};',
     '  const cacheRead = Number(cur.cache_read_input_tokens) || 0;',
     '  const curIn = Number(cur.input_tokens) || 0;',
-    '  const hitPct = curIn + cacheRead > 0 ? Math.round((cacheRead / (curIn + cacheRead)) * 100) : null;',
-    '  const parts = [`Tokens: ${fmtTok(inTok)}↑ ${fmtTok(outTok)}↓`];',
+    '  const curTot = curIn + cacheRead;',
+    '  const hitPct = curTot > 0 ? Math.round((cacheRead / curTot) * 100) : null;',
+    '  const ctxPct = maxCtx > 0 && curTot > 0 ? Math.min(100, Math.round((curTot / maxCtx) * 100)) : null;',
+    '  const rawModel = typeof data.model === "string" ? data.model : (data.model?.display_name || data.model?.id || "");',
+    '  const shortModel = rawModel ? rawModel.replace(/^gemini-/i, "g").replace(/-control$/i, "") : "";',
+    '  const parts = [];',
+    '  if (shortModel) parts.push(shortModel);',
+    '  if (ctxPct !== null) parts.push(`Ctx: ${ctxPct}%`);',
+    '  parts.push(`Tokens: ${fmtTok(inTok)}↑ ${fmtTok(outTok)}↓`);',
     '  if (hitPct !== null) parts.push(`Cache: ${hitPct}%`);',
     '  const q = data.quota && typeof data.quota === "object" ? data.quota : {};',
     '  const b5 = q["gemini-5h"] || q["3p-5h"];',
@@ -670,6 +678,13 @@ export function buildStatusLineBridgeScript(outputJsonPath) {
   ].join('\n');
 }
 
+function resolveSafeStatusLineNodeCmd(platform = process.platform, execPath = process.execPath) {
+  if (platform === 'win32') return 'node';
+  const base = path.basename(String(execPath || '')).toLowerCase();
+  if (/^node(\d+)?$/.test(base)) return `"${execPath}"`;
+  return 'node';
+}
+
 /**
  * Inspect whether the official Antigravity CLI `statusLine` bridge is configured
  * and whether a fresh official snapshot is currently available on disk.
@@ -678,7 +693,7 @@ export function inspectOfficialStatusLine(paths = {}, nowMs = Date.now()) {
   const settingsFile = paths?.antigravityCliSettingsFile || '';
   const scriptFile = paths?.officialStatusLineScriptFile || '';
   const quotaFile = paths?.officialStatusLineQuotaFile || '';
-  const commandStr = scriptFile ? `node "${scriptFile}"` : '';
+  const commandStr = scriptFile ? `${resolveSafeStatusLineNodeCmd()} "${scriptFile}"` : '';
 
   let cliDirExists = false;
   let configured = false;
@@ -764,7 +779,7 @@ export async function installOfficialStatusLineHook(paths = {}) {
     }
   }
 
-  const command = `node "${scriptFile}"`;
+  const command = `${resolveSafeStatusLineNodeCmd()} "${scriptFile}"`;
   const nextSettings = {
     ...settings,
     statusLine: {

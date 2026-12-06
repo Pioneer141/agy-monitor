@@ -412,17 +412,15 @@ const TOOL_SPECS = [
     definition: {
       name: 'boost_audit_status',
       description:
-        'Read-only inspection of Antigravity Stage 1/2/3 background safety review overhead, genuine HTTP 429 rate limits, and 4x custom agent billing risks.',
+        'Read-only inspection of Antigravity Stage 1/2/3 background safety review overhead and genuine HTTP 429 rate limits.',
       inputSchema: {
         type: 'object',
         properties: {},
       },
     },
     async handler(_args, _boost, ctx) {
-      const pluginsRoot = ctx?.paths?.geminiConfigDir ? path.join(ctx.paths.geminiConfigDir, 'plugins') : undefined;
       return inspectAuditTelemetry({
         lsLogPath: ctx?.paths?.lsLogPath,
-        pluginsRoot,
       });
     },
   },

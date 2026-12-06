@@ -746,12 +746,35 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
     cleanups.push(() => clearHostCacheToggle.removeEventListener("change", onClearCacheChange));
   }
 
+  function resolveOsFamily() {
+    const ds = typeof document !== "undefined" ? document.body?.dataset?.os : "";
+    if (ds === "macos" || ds === "linux" || ds === "windows") return ds;
+    const scope = String(lastStatus?.supportedScope || lastStatus?.snapshot?.supportedScope || "");
+    if (scope === "full-macos") return "macos";
+    if (scope === "full-linux") return "linux";
+    return "windows";
+  }
+
   if (copyGoEnvBtn) {
     const onCopyGoEnv = async () => {
-      const cmd = lastStatus?.zeroInvasiveGoEnv?.winEnableCmd;
+      const goEnv = lastStatus?.zeroInvasiveGoEnv;
+      if (!goEnv) return;
+      const osFam = resolveOsFamily();
+      const cmd =
+        osFam === "macos"
+          ? goEnv.macEnableCmd || goEnv.posixEnableCmd
+          : osFam === "linux"
+            ? goEnv.posixEnableCmd
+            : goEnv.winEnableCmd;
       if (!cmd) return;
       await copyTextCompat(cmd);
-      onToast?.("已复制零侵入 Go 瘦身命令（PowerShell 执行并重启 Antigravity 生效）", "success");
+      const hint =
+        osFam === "macos"
+          ? "已复制 macOS Go 瘦身命令（终端执行含 launchctl 后重启 Antigravity 生效）"
+          : osFam === "linux"
+            ? "已复制 Linux Go 瘦身命令（写入 ~/.bashrc 或 ~/.zshrc 后重启生效）"
+            : "已复制零侵入 Go 瘦身命令（PowerShell 执行并重启 Antigravity 生效）";
+      onToast?.(hint, "success");
     };
     copyGoEnvBtn.addEventListener("click", onCopyGoEnv);
     cleanups.push(() => copyGoEnvBtn.removeEventListener("click", onCopyGoEnv));
@@ -759,7 +782,15 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
 
   if (copyGoEnvResetBtn) {
     const onCopyGoEnvReset = async () => {
-      const cmd = lastStatus?.zeroInvasiveGoEnv?.winDisableCmd;
+      const goEnv = lastStatus?.zeroInvasiveGoEnv;
+      if (!goEnv) return;
+      const osFam = resolveOsFamily();
+      const cmd =
+        osFam === "macos"
+          ? goEnv.macDisableCmd || goEnv.posixDisableCmd
+          : osFam === "linux"
+            ? goEnv.posixDisableCmd
+            : goEnv.winDisableCmd;
       if (!cmd) return;
       await copyTextCompat(cmd);
       onToast?.("已复制 Go 环境变量还原命令", "success");

@@ -200,7 +200,20 @@ async function runFromSpec(specPath) {
       stdio: ['inherit', 'pipe', 'pipe'],
     });
   } else {
-    child = spawn('/bin/sh', ['-c', commandLine], {
+    const userShell = typeof process.env.SHELL === 'string' ? process.env.SHELL.trim() : '';
+    const userShellBase = userShell ? path.basename(userShell).toLowerCase() : '';
+    const posixShell =
+      userShell &&
+      path.isAbsolute(userShell) &&
+      (userShellBase === 'bash' || userShellBase === 'zsh' || userShellBase === 'sh') &&
+      fs.existsSync(userShell)
+        ? userShell
+        : fs.existsSync('/bin/bash')
+          ? '/bin/bash'
+          : fs.existsSync('/bin/zsh')
+            ? '/bin/zsh'
+            : '/bin/sh';
+    child = spawn(posixShell, ['-c', commandLine], {
       cwd: process.cwd(),
       env: process.env,
       stdio: ['inherit', 'pipe', 'pipe'],

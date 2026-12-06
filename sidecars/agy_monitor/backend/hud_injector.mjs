@@ -14,6 +14,7 @@ import {
   HOST_I18N_VERSION,
 } from './host_i18n.mjs';
 import { detectWindowsHostEnv, resolveWindowsHostDirs } from './wsl_bridge.mjs';
+import { getDevToolsActivePortCandidates } from './platform_caps.mjs';
 import {
   BUILTIN_COMPOSER_STYLE_IDS,
   BUILTIN_COMPOSER_STYLE_SET,
@@ -1069,7 +1070,15 @@ export async function resolveDevToolsActivePortPath(paths = {}) {
   }
   const hostInfo = detectWindowsHostEnv();
   if (!hostInfo.hasWindowsHost) {
-    return '';
+    const candidates = getDevToolsActivePortCandidates();
+    for (const cand of candidates) {
+      try {
+        if (fs.existsSync(cand)) return cand;
+      } catch {
+        // ignore
+      }
+    }
+    return candidates[0] || '';
   }
   if (hostInfo.isNativeWindows) {
     const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');

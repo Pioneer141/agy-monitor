@@ -330,15 +330,23 @@ export function computeTrimmedMean(samples) {
 /**
  * Detects whether a local virtual TUN interface (Mihomo/Clash/Wintun/sing-box) is active.
  */
-export function detectLocalTunInterfaces(interfacesMap = null) {
+export function detectLocalTunInterfaces(interfacesMap = null, { platform = process.platform } = {}) {
   const ifaces = interfacesMap || os.networkInterfaces();
   const names = [];
   for (const [name, addrs] of Object.entries(ifaces || {})) {
     if (!name || !Array.isArray(addrs) || addrs.length === 0) continue;
-    const hasNonInternal = addrs.some((a) => a && !a.internal);
-    if (hasNonInternal && TUN_IFACE_RE.test(name)) {
-      names.push(name);
+    const nonInternal = addrs.filter((a) => a && !a.internal);
+    if (nonInternal.length === 0 || !TUN_IFACE_RE.test(name)) continue;
+    if (platform === 'darwin' && /^utun\d+$/i.test(name)) {
+      const hasRoutableAddr = nonInternal.some((a) => {
+        const addr = String(a.address || '').toLowerCase();
+        if (!addr) return false;
+        if (a.family === 'IPv4' || a.family === 4) return !addr.startsWith('169.254.');
+        return !addr.startsWith('fe80:');
+      });
+      if (!hasRoutableAddr) continue;
     }
+    names.push(name);
   }
   return names;
 }
@@ -1224,8 +1232,17 @@ export async function switchClashGroupNode({
  * Generates clean, copy-ready Mihomo / Clash Verge Rev split-routing override snippets
  * that isolate Antigravity & Gemini into `AGY-Gemini` while leaving all foreground traffic untouched.
  */
-export function buildMihomoSplitOverride({ groupName = 'AGY-Gemini' } = {}) {
+export function buildMihomoSplitOverride({ groupName = 'AGY-Gemini', platform = process.platform } = {}) {
   const safeGroup = String(groupName || 'AGY-Gemini').replace(/[^a-zA-Z0-9_-]/g, '') || 'AGY-Gemini';
+  const procNames =
+    platform === 'darwin'
+      ? ['Antigravity', 'language_server_macos_arm64', 'language_server_macos_x64']
+      : platform === 'linux'
+        ? ['antigravity', 'language_server_linux_x64', 'language_server_linux_arm64']
+        : ['Antigravity.exe', 'language_server_windows_x64.exe'];
+  const procJsLines = procNames.map((p) => `    "PROCESS-NAME,${p},${safeGroup}",`);
+  const procYamlLines = procNames.map((p) => `  - PROCESS-NAME,${p},${safeGroup}`);
+
   const jsOverride = [
     '// Clash Verge Rev / Mihomo Party 全局扩展脚本：仅分流 Antigravity 与 Gemini，完全不影响前台节点',
     'function main(config) {',
@@ -1243,8 +1260,7 @@ export function buildMihomoSplitOverride({ groupName = 'AGY-Gemini' } = {}) {
     `    "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,${safeGroup}",`,
     `    "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,${safeGroup}",`,
     `    "DOMAIN-SUFFIX,generativelanguage.googleapis.com,${safeGroup}",`,
-    `    "PROCESS-NAME,Antigravity.exe,${safeGroup}",`,
-    `    "PROCESS-NAME,language_server_windows_x64.exe,${safeGroup}",`,
+    ...procJsLines,
     '  ];',
     '  config.rules = [...extraRules, ...(config.rules || [])];',
     '  return config;',
@@ -1256,8 +1272,7 @@ export function buildMihomoSplitOverride({ groupName = 'AGY-Gemini' } = {}) {
     `  - DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,${safeGroup}`,
     `  - DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,${safeGroup}`,
     `  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,${safeGroup}`,
-    `  - PROCESS-NAME,Antigravity.exe,${safeGroup}`,
-    `  - PROCESS-NAME,language_server_windows_x64.exe,${safeGroup}`,
+    ...procYamlLines,
   ].join('\n');
 
   return { groupName: safeGroup, jsOverride, yamlRules };

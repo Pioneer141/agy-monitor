@@ -46,6 +46,7 @@ export async function installPlugin({
   resetRules = false,
   skipBackdropCompile = false,
   pathsOverrides = {},
+  cliBinDir = '',
   silent = false,
 } = {}) {
   const log = (...args) => {
@@ -178,14 +179,47 @@ export async function installPlugin({
     // Non-fatal metadata update failure
   }
 
+  // On POSIX (macOS/Linux), install zero-dep `agym` & `agy-monitor` CLI shims into ~/.local/bin
+  // (only for default install or explicit cliBinDir so unit tests never touch user home)
+  let cliShimDir = '';
+  const targetCliEntry = path.join(syncRes.targetDir, 'cli', 'agy_monitor_cli.mjs');
+  const shouldInstallCliShim =
+    fs.existsSync(targetCliEntry) &&
+    (Boolean(cliBinDir) || (process.platform !== 'win32' && path.resolve(syncRes.targetDir) === path.resolve(DEFAULT_TARGET_DIR)));
+  if (shouldInstallCliShim) {
+    try {
+      const binDir = path.resolve(cliBinDir || path.join(os.homedir(), '.local', 'bin'));
+      fs.mkdirSync(binDir, { recursive: true });
+      try {
+        fs.chmodSync(targetCliEntry, 0o755);
+      } catch {
+        // ignore on non-POSIX fs
+      }
+      const nodeBin = process.execPath || 'node';
+      const shimBody = `#!/bin/sh\nexec "${nodeBin}" "${targetCliEntry}" "$@"\n`;
+      for (const name of ['agym', 'agy-monitor']) {
+        const shimPath = path.join(binDir, name);
+        fs.writeFileSync(shimPath, shimBody, { encoding: 'utf8', mode: 0o755 });
+        try {
+          fs.chmodSync(shimPath, 0o755);
+        } catch {
+          // ignore
+        }
+      }
+      cliShimDir = binDir;
+      log(`      ✓ 已安装终端命令 agym / agy-monitor 至：${binDir}`);
+    } catch {
+      // Non-fatal CLI shim install failure
+    }
+  }
+
   log('');
   log('✓ 安装完成！零侵入设计，未修改任何 Antigravity 宿主核心文件。');
   log('');
   log('下一步（只需 10 秒）：');
-  log('  1. 打开 Antigravity');
-  log('  2. 点击左侧 Customizations -> Plugins');
-  log('  3. 找到「AGY 控制台 (agy-monitor)」并打开开关');
-  log('     （如之前已开启过，关闭再重新开启一次即可加载最新版本）');
+  log('  1. 打开 Antigravity（桌面版在 Customizations -> Plugins 开启「AGY 控制台」）');
+  log('  2. 如使用 Antigravity CLI (`agy`)，终端执行 `agym statusline install` 开启底部实时状态栏');
+  log('  3. 终端随时执行 `agym` 查看用量 / `agym watch` 分屏盯盘 / `agym web` 打开完整面板');
   log('');
 
   return {
@@ -196,6 +230,7 @@ export async function installPlugin({
     pluginDataDir: paths.pluginDataDir,
     seededDefaults: seeded,
     backdrop: backdropResult,
+    cliShimDir,
   };
 }
 

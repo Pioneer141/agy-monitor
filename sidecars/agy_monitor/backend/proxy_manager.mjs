@@ -17,7 +17,10 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import tls from 'node:tls';
 
 export const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
@@ -322,6 +325,99 @@ export function parseMacScutilProxyOutput(output) {
 }
 
 /**
+ * Parse KDE `~/.config/kioslaverc` manual proxy settings into a normalized proxy URL.
+ */
+export function parseKdeKioslavercProxy(content) {
+  const text = String(content || '');
+  if (!text) return '';
+  const typeMatch = /^\s*ProxyType\s*=\s*(\d+)/m.exec(text);
+  if (!typeMatch || Number(typeMatch[1]) !== 1) return '';
+  for (const key of ['httpsProxy', 'httpProxy', 'socksProxy']) {
+    const m = new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm').exec(text);
+    if (!m || !m[1]) continue;
+    const raw = m[1].trim().replace(/\s+/g, ':');
+    const scheme = key === 'socksProxy' ? 'socks5://' : 'http://';
+    const candidate = /^[a-z0-9+.-]+:\/\//i.test(raw) ? raw : `${scheme}${raw}`;
+    const norm = normalizeProxyUrl(candidate);
+    if (norm.ok && norm.url) return norm.url;
+  }
+  return '';
+}
+
+/**
+ * Detect active Linux desktop proxy via GNOME `gsettings` or KDE `~/.config/kioslaverc`.
+ */
+export function detectLinuxDesktopProxySync({
+  execFileSyncFn = execFileSync,
+  readFileSyncFn = fs.readFileSync,
+  homeDir = os.homedir(),
+  env = process.env,
+} = {}) {
+  // 1. GNOME / Ubuntu / Fedora desktop settings (`gsettings`)
+  if (env?.DISPLAY || env?.WAYLAND_DISPLAY || env?.DBUS_SESSION_BUS_ADDRESS || execFileSyncFn !== execFileSync) {
+    try {
+      const modeRaw = String(
+        execFileSyncFn('gsettings', ['get', 'org.gnome.system.proxy', 'mode'], {
+          encoding: 'utf8',
+          timeout: 1200,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }) || '',
+      )
+        .trim()
+        .replace(/^['"]|['"]$/g, '');
+      if (modeRaw === 'manual') {
+        const readPair = (sub, scheme) => {
+          try {
+            const host = String(
+              execFileSyncFn('gsettings', ['get', `org.gnome.system.proxy.${sub}`, 'host'], {
+                encoding: 'utf8',
+                timeout: 1200,
+                stdio: ['ignore', 'pipe', 'ignore'],
+              }) || '',
+            )
+              .trim()
+              .replace(/^['"]|['"]$/g, '');
+            const port = Number(
+              String(
+                execFileSyncFn('gsettings', ['get', `org.gnome.system.proxy.${sub}`, 'port'], {
+                  encoding: 'utf8',
+                  timeout: 1200,
+                  stdio: ['ignore', 'pipe', 'ignore'],
+                }) || '',
+              ).trim(),
+            );
+            if (host && Number.isInteger(port) && port > 0 && port <= 65535) {
+              const norm = normalizeProxyUrl(`${scheme}://${host}:${port}`);
+              if (norm.ok && norm.url) return norm.url;
+            }
+          } catch {
+            // ignore
+          }
+          return '';
+        };
+        const hit = readPair('https', 'http') || readPair('http', 'http') || readPair('socks', 'socks5');
+        if (hit) return hit;
+      }
+    } catch {
+      // gsettings unavailable
+    }
+  }
+
+  // 2. KDE Plasma `~/.config/kioslaverc`
+  try {
+    const xdgConfig = (env?.XDG_CONFIG_HOME || '').trim() || path.join(homeDir, '.config');
+    const kdeFile = path.join(xdgConfig, 'kioslaverc');
+    const content = readFileSyncFn(kdeFile, 'utf8');
+    const parsed = parseKdeKioslavercProxy(content);
+    if (parsed) return parsed;
+  } catch {
+    // ignore
+  }
+
+  return '';
+}
+
+/**
  * Synchronously detect the active OS/environment system proxy URL.
  * Safe and bounded (<1.5s timeout); returns '' on direct connection or error.
  */
@@ -382,6 +478,8 @@ export function detectSystemProxyUrlSync({
     } catch {
       // ignore
     }
+  } else if (!detected && platform === 'linux') {
+    detected = detectLinuxDesktopProxySync({ execFileSyncFn, env });
   }
 
   if (useDefaultCache) {

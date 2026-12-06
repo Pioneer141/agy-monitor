@@ -2,7 +2,7 @@
  * Zero-dependency Boost tools engine for AGY Console ("增强" Tab):
  * 1. batchOps        - Batched multi-query search, atomic multi-file edits (+ verify), concurrent checks
  * 2. ttftBoost       - Local image WebP/JPEG downscaling & compression to cut Gemini TTFT
- * 3. auditSaver      - Read-only Stage 1/2/3 safety-review telemetry & 4x custom-agent risk monitor
+ * 3. auditSaver      - Read-only Stage 1/2/3 safety-review telemetry & HTTP 429 monitor
  * 4. quotaAutoResume - Single-account quota reset auto-resume watcher (zero-ban-risk)
  * 5. codeDiscipline  - Pure-rule engineering discipline (read-before-edit, evidence-backed, anti-overdefense)
  * 6. nativeFastIo    - Pure-rule native read/search batching for fewer turns & less review waiting
@@ -18,6 +18,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { resolvePosixShell } from './platform_caps.mjs';
 import {
   DEFAULT_SEARCH_INLINE_BYTES,
   autoRecordLedgerEvent,
@@ -454,7 +455,7 @@ function runShellCommand(command, { cwd, timeoutMs = 30000 } = {}) {
             detached: false,
             stdio: ['ignore', 'pipe', 'pipe'],
           })
-      : spawn('/bin/sh', ['-lc', command], {
+      : spawn(resolvePosixShell(), ['-lc', command], {
           cwd,
           windowsHide: true,
           detached: true,
@@ -1202,41 +1203,41 @@ export function buildBoostRulesBlock(rawBoost) {
 
   const lines = [
     BOOST_RULES_START,
-    '## AGY 增强加速规则（用户已按需启用）',
+    '## AGY 增强加速规则（按需启用）',
   ];
   if (boost.contextOpt) {
     lines.push(
-      '- **上下文优化**：跑单测/构建直接调 `boost_run_checks({ commands: ["..."], cwd })`（全绿压成2行并自动标出编译告警或 0 告警，失败仅留报错与日志指针）；常规首读与局部精读直走原生 `read_file`（刚读过且未改勿重读），仅反复核对同一大文件（>500行）差异时用 `boost_read_delta({ path, startLine, endLine, cwd })`；`boost_apply_edits`/`boost_run_checks` 会自动记账，仅在刚经历 `<CONTEXT_SUMMARY>` 压缩恢复长任务时调 `boost_context_ledger({ action: "snapshot" })` 核对已改/已测边界防失忆。',
+      '- **上下文优化**：测试/构建优先 `boost_run_checks({ commands, cwd })` 折叠日志；常规读走 `read_file`（未改勿重读），仅反复复核 >500 行大文件用 `boost_read_delta`，压缩恢复后按需 `boost_context_ledger({ action: "snapshot" })`。',
     );
   }
   if (boost.batchOps) {
     lines.push(
-      '- **打包合并做**：多处检索、多文件关联修改或多项检查优先直调预加载核心工具（均须传工作区绝对路径 `cwd`）：`boost_batch_search({ queries, cwd })`（支持 text/regex/glob/fuzzy/outline 及 git/git_status/git_log/git_diff）、`boost_apply_edits({ edits, cwd, verify })`（原子多文件编辑，支持 `hunks` 或单块 `target/replacement` 并可顺带校验）、`boost_run_checks({ commands, cwd })`（并发运行检查并折叠冗余日志）。',
+      '- **打包合并做**：多处查/改/检直调预加载工具（须传绝对 `cwd`）：`boost_batch_search`（text/regex/glob/fuzzy/outline/git_status/git_log/git_diff）、`boost_apply_edits`（原子多文件编辑+`verify`）、`boost_run_checks`（并发检查）。',
     );
   }
   if (boost.ttftBoost) {
     lines.push(
-      '- **首字优化**：读取本地图片或截图优先使用 `boost_read_image({ paths })`（自动缩至 ≤1280px 并转为轻量 WebP/JPEG）；读取 >1.5MB 本地视频/录屏或 >512KB 音频前，先调用 `boost_compress_media({ paths })`（视频自动降帧至 1fps ≤1280px 轻量 MP4、音频转单声道 32kbps MP3），再用原生 `read_file` 读取返回的轻量路径；文本型 PDF/Office/压缩包避免整包走二进制附件；多图或视频排查完成后若继续长对话，提醒用户可按需执行 `/compact` 清掉历史媒体。',
+      '- **首字优化**：读本地图/截图优先 `boost_read_image({ paths })`；读 >1.5MB 视频或 >512KB 音频先调 `boost_compress_media({ paths })` 再 `read_file`；文档/压缩包勿整包走二进制附件。',
     );
   }
   if (boost.auditSaver) {
     lines.push(
-      '- **防审省额度**：顺应官方白名单减少后台重复审查与静默扣额——读常规文件（含按行号局部精读）直接用原生 `read_file`（免审直放）；多文件改动尽量合并以减少零碎 `edit_file`；命令优先执行单条无 `&&`/`;`/`|` 的 script（如 `npm test`），避免用 shell 直接改写或回退 `rules/AGENTS.md` 等高敏路径；查询审查消耗或 4× 代理风险请调用 `boost_audit_status`（勿用 shell 扫描内部日志）。',
+      '- **防审省额度**：常规读文件直走原生 `read_file`（免审直放）；合并零碎编辑；命令优先单条无 `&&`/`;`/`|`，勿用 shell 改 `rules/AGENTS.md`；查后台外审消耗调 `boost_audit_status`。',
     );
   }
   if (boost.codeDiscipline) {
     lines.push(
-      '- **工程纪律（先读后改 · 实证交付 · 反过度防御）**：改动文件前先读真实源码，禁止凭记忆盲改；严禁为局部改动堆砌未被要求的抽象层、冗余兜底、过度校验或假数据；声称完成前须给出真实运行/测试结果，未验证项如实说明。',
+      '- **工程纪律**：先读真实源码禁盲改；禁堆未要求的抽象、假数据或过度兜底；声称完成前给出真实运行/测试结果，未验证项如实说明。',
     );
   }
   if (boost.nativeFastIo) {
     lines.push(
-      '- **原生少回合提速**：大文件先定位精确行号再按区间精读，避免整文件盲读或频繁起 shell 搜文件；广域代码调研、文档检索或简单子任务调用 `invoke_subagent` 时显式传 `Model: "flash"`（仅复杂架构/疑难调试保留 `inherit`），探索完只将「结论 + 路径 + 行号」带回主窗；同一文件邻近修改合并处理，结论直给重点不铺垫废话。',
+      '- **原生少回合提速**：大文件先定位行号再精读；调研或简单子任务调 `invoke_subagent` 传 `Model: "flash"`，仅带回「结论+路径+行号」；邻近修改合并，结论直给重点。',
     );
   }
   if (boost.sessionHandoff) {
     lines.push(
-      '- **跨窗接力**：用户提及历史会话 ID/交接旧进度或需检索过往对话结论时，优先调用 `boost_read_session({ target / query })` 直接拉取清洗后的摘要与近期增量（自动去思考与废分支），避免手动翻原始 transcript 大日志。',
+      '- **跨窗接力**：提及历史会话 ID 或续接旧进度时，优先调 `boost_read_session({ target / query })` 拉取清洗摘要，勿手翻原始 transcript。',
     );
   }
   lines.push(BOOST_RULES_END);
@@ -1485,6 +1486,19 @@ try {
     if (rSips.ok) {
       const hit = await verifyOut(jpgOut, 'macos-sips-jpeg', 'image/jpeg');
       if (hit) return hit;
+    }
+  } else if (process.platform === 'linux') {
+    // Linux optional ImageMagick CLI fallback when cwebp/ffmpeg/Pillow are unavailable
+    for (const imBin of ['magick', 'convert']) {
+      const rIm = await execFilePromise(
+        imBin,
+        [inputPath, '-auto-orient', '-resize', `${maxEdge}x${maxEdge}>`, '-strip', '-quality', String(quality), jpgOut],
+        { timeoutMs: 15_000 },
+      );
+      if (rIm.ok) {
+        const hit = await verifyOut(jpgOut, `linux-${imBin}-jpeg`, 'image/jpeg');
+        if (hit) return hit;
+      }
     }
   }
 
@@ -2695,84 +2709,18 @@ async function readTailUtf8(filePath, maxBytes = 4 * 1024 * 1024) {
 
 const STRICT_429_RE = /\b(?:HTTP\s*429|status(?:\s*code)?\s*[:=]?\s*429|RESOURCE_EXHAUSTED|Too\s+Many\s+Requests)\b/i;
 
-function scanCustomAgentsSync({ homeDir, pluginsRoot }) {
-  const hits = [];
-  const home = homeDir || os.homedir();
-  const resolvedPluginsRoot = pluginsRoot || path.join(home, '.gemini', 'config', 'plugins');
-
-  const standaloneDirs = [
-    { label: '~/.agents/agents', dir: path.join(home, '.agents', 'agents') },
-    { label: '~/.gemini/agents', dir: path.join(home, '.gemini', 'agents') },
-    { label: '~/.gemini/config/agents', dir: path.join(home, '.gemini', 'config', 'agents') },
-  ];
-  for (const item of standaloneDirs) {
-    try {
-      if (!fsSync.existsSync(item.dir)) continue;
-      const entries = fsSync.readdirSync(item.dir).filter((name) => !name.startsWith('.'));
-      if (entries.length > 0) {
-        hits.push({ source: item.label, count: entries.length });
-      }
-    } catch {
-      // ignore permission errors
-    }
-  }
-
-  let installedPlugins = 0;
-  try {
-    if (fsSync.existsSync(resolvedPluginsRoot)) {
-      const pluginEntries = fsSync.readdirSync(resolvedPluginsRoot, { withFileTypes: true }).filter((e) => e.isDirectory());
-      installedPlugins = pluginEntries.length;
-      for (const entry of pluginEntries) {
-        const pDir = path.join(resolvedPluginsRoot, entry.name);
-        let agentCount = 0;
-        const agentsDir = path.join(pDir, 'agents');
-        try {
-          if (fsSync.existsSync(agentsDir)) {
-            agentCount += fsSync.readdirSync(agentsDir).filter((name) => !name.startsWith('.')).length;
-          }
-        } catch {}
-        const pJsonPath = path.join(pDir, 'plugin.json');
-        try {
-          if (fsSync.existsSync(pJsonPath)) {
-            const pj = JSON.parse(fsSync.readFileSync(pJsonPath, 'utf8'));
-            if (Array.isArray(pj?.agents) && pj.agents.length > 0) {
-              agentCount = Math.max(agentCount, pj.agents.length);
-            } else if (pj?.agents && typeof pj.agents === 'object' && Object.keys(pj.agents).length > 0) {
-              agentCount = Math.max(agentCount, Object.keys(pj.agents).length);
-            }
-          }
-        } catch {}
-        if (agentCount > 0) {
-          hits.push({ source: `plugin:${entry.name}`, count: agentCount });
-        }
-      }
-    }
-  } catch {
-    // ignore permission errors
-  }
-
-  return {
-    risk4x: hits.length > 0,
-    installedPlugins,
-    hits,
-  };
-}
-
 /**
  * Read-only audit telemetry inspector:
  * - Audits local Antigravity language_server.log for Stage 1/2/3 tool-safety reviews & genuine 429 storms.
- * - Checks installed plugins & user dirs for custom `agents/` configs that trigger 4x quota billing.
  * Never modifies or bypasses any official safety review mechanism.
  */
 export async function inspectAuditTelemetry({
   lsLogPath,
-  pluginsRoot,
   homeDir,
   maxTailBytes = 4 * 1024 * 1024,
 } = {}) {
   const effectiveHome = homeDir || os.homedir();
   const effectiveLogPath = resolveLanguageServerLogPath({ lsLogPath, homeDir: effectiveHome });
-  const customAgents = scanCustomAgentsSync({ homeDir: effectiveHome, pluginsRoot });
 
   let logFound = false;
   let logBytes = 0;
@@ -2883,11 +2831,8 @@ export async function inspectAuditTelemetry({
     .map(([reason, count]) => ({ reason, count }));
 
   let level = 'ok';
-  let summary = '当前运行平稳：未检出 4× 自定义代理风险，也未触发 Stage 3 大模型复审。';
-  if (customAgents.risk4x) {
-    level = 'danger';
-    summary = `检出 ${customAgents.hits.length} 处自定义 Agent 配置（${customAgents.hits.map((h) => h.source).join(', ')}），使用可能触发 4× 扣额。`;
-  } else if (stage2RateLimited429 > 0) {
+  let summary = '当前运行平稳：未触发 Stage 3 大模型复审，也无外审 429 限流。';
+  if (stage2RateLimited429 > 0) {
     level = 'danger';
     summary = `检测到 Stage 2 审查触发 ${stage2RateLimited429} 次 429 限流，建议暂停多会话并发防止升级风暴。`;
   } else if (stage3Calls > 0) {
@@ -2895,12 +2840,11 @@ export async function inspectAuditTelemetry({
     const kChars = Math.round(stage3TotalChars / 1000);
     summary = `本次运行已触发 ${stage3Calls} 次 Stage 3 大模型复审（累计送出约 ${kChars}K 字符，误报 ${stage3FalsePositives} 次），建议任务节点按需开新会话或 /compact。`;
   } else if (!logFound) {
-    summary = '4× 自定义代理自检安全（1× 原价）；暂未找到本机 language_server.log。';
+    summary = '暂未找到本机 language_server.log，待有工具调用记录后自动监测外审消耗。';
   }
 
   const textLines = [
     `[防审省额度·只读自检] 状态: ${level.toUpperCase()}`,
-    `- 4× 自定义代理风险: ${customAgents.risk4x ? `高风险 (${customAgents.hits.map((h) => `${h.source}:${h.count}`).join(', ')})` : `安全 (1× 原价，已检查 ${customAgents.installedPlugins} 个插件)`}`,
     `- Stage 1 白名单直放: ${stage1Allowed}/${stage1Total} (${stage1AllowPct}%)，进审 ${stage1Escalated} 次${topReasons.length ? ` [Top: ${topReasons.slice(0, 3).map((r) => `${r.reason}×${r.count}`).join(', ')}]` : ''}`,
     `- Stage 2 (sir_flash_lite): ${stage2Calls} 次（报风险 ${stage2Triggered} 次，真实 429: ${stage2RateLimited429} 次）`,
     `- Stage 3 (gemini-4-hydrogen-sonar): ${stage3Calls} 次（误报 ${stage3FalsePositives} 次，累计送审 ${stage3TotalChars.toLocaleString()} 字符）`,
@@ -2920,7 +2864,6 @@ export async function inspectAuditTelemetry({
     logBytes,
     logTruncated,
     logUpdatedAtMs,
-    customAgents,
     stage1: {
       total: stage1Total,
       allowed: stage1Allowed,

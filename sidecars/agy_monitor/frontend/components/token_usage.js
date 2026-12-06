@@ -929,10 +929,14 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         tdHit.appendChild(hitPill);
 
         const dropLabels = {
-          prefix_break: { tag: "前缀变动", cls: "is-prefix", tip: "活跃对话内前缀缓存骤降（规则/工具/路由变动）" },
+          model_switch: { tag: "切换模型", cls: "is-switch", tip: "切换模型导致前缀缓存重算" },
+          tier_switch: { tag: "切换档位", cls: "is-tier", tip: "同模型切换思考档位，服务端缓存池不互通" },
+          compact_reset: { tag: "对话压缩", cls: "is-compact", tip: "执行 /compact 压缩上下文后重建前缀缓存" },
           idle_ttl: { tag: "空闲超时", cls: "is-idle", tip: "与上轮间隔超过 5 分钟，服务端隐式缓存过期重算" },
-          model_switch: { tag: "切换模型", cls: "is-switch", tip: "切换模型或档位导致前缀缓存重算" },
-          host_restart: { tag: "宿主重建", cls: "is-restart", tip: "上下文突降或宿主/服务重启重建" },
+          error_retry: { tag: "异常重试", cls: "is-error", tip: "请求异常/拦截或上轮报错重试导致缓存失效" },
+          host_restart: { tag: "宿主重建", cls: "is-restart", tip: "上下文骤降（对话回溯或宿主/服务重建）" },
+          prefix_break: { tag: "部分失效", cls: "is-prefix", tip: "仅命中前段前缀，后续历史缓存失效或分片被驱逐" },
+          cache_evict: { tag: "节点穿透", cls: "is-evict", tip: "活跃期内缓存归零（多为服务端切节点/KV驱逐，偶见规则或工具变更）" },
         };
         const dropInfo = row.cacheDropReason ? dropLabels[row.cacheDropReason] : null;
         if (dropInfo) {

@@ -49,6 +49,7 @@ import {
   rollbackShellSnapshot,
 } from './backend/shell_snapshots.mjs';
 import { auditInstalledPlugins } from './backend/plugin_auditor.mjs';
+import { getPlatformCapabilities } from './backend/platform_caps.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
 import { readSessionHandoffStatus, searchLocalSessions } from './backend/session_handoff.mjs';
 import {
@@ -1546,6 +1547,9 @@ export function createMonitorHandlers({
     createAlertNotifier({
       cacheDbPath: resolvedPaths.cacheDbPath,
       getPrefs: () => store.getPrefs(),
+      stateFile: resolvedPaths.pluginDataDir
+        ? path.join(resolvedPaths.pluginDataDir, 'alert_dismiss_state.json')
+        : '',
     });
 
   register('GET', '/api/snapshot', async (data = {}) => {
@@ -1760,7 +1764,7 @@ export function createMonitorHandlers({
         convTitleMap.set(s.id, { title: s.title || '', workspace: s.workspace || '' });
       }
     }
-    const result = buildUsageExportCsv(resolvedPaths.cacheDbPath, {
+    const result = await buildUsageExportCsv(resolvedPaths.cacheDbPath, {
       mode,
       scope,
       range,
@@ -2466,7 +2470,8 @@ export function createMonitorHandlers({
 
   register('POST', '/api/alerts/dismiss', async (data = {}) => {
     const id = typeof data.id === 'string' ? data.id.trim() : '';
-    return resolvedAlertNotifier.dismissAlert(id);
+    const dedupeKey = typeof data.dedupeKey === 'string' ? data.dedupeKey.trim() : '';
+    return resolvedAlertNotifier.dismissAlert(id, { dedupeKey });
   });
 
   register('GET', '/api/preferences/notify', async () => {
@@ -2493,6 +2498,9 @@ export function createMonitorHandlers({
       }
     }
     const updated = await store.updatePrefs({ notify: src });
+    if (updated?.notify?.burnAlertEnabled === false) {
+      resolvedAlertNotifier.dismissAlert('');
+    }
     return {
       ok: true,
       notify: sanitizePublicNotifyConfig(updated.notify),
@@ -2903,6 +2911,13 @@ export function createMonitorHandlers({
     return { ok: true };
   });
 
+  register('GET', '/api/platform', async () => {
+    return {
+      ok: true,
+      ...getPlatformCapabilities(),
+    };
+  });
+
   register('GET', '/api/preferences', async () => {
     const [prefs, themes, customPresets] = await Promise.all([
       store.getPrefs(),
@@ -2992,6 +3007,7 @@ export function createMonitorHandlers({
         hostThemeSynced: false,
       },
       backdropStatus,
+      platformCapabilities: getPlatformCapabilities(),
       ...(seedsPreview.ok ? { seedsPreview } : {}),
       availableModels,
     };
@@ -4822,6 +4838,7 @@ export async function startSidecarServer({
   const sharedAlertNotifier = createAlertNotifier({
     cacheDbPath: paths.cacheDbPath,
     getPrefs: () => storage.getPrefs(),
+    stateFile: paths.pluginDataDir ? path.join(paths.pluginDataDir, 'alert_dismiss_state.json') : '',
     onPetAlertBubble: (bubble) => {
       void hudPublisher?.setAlertBubble?.(bubble);
     },
@@ -5189,12 +5206,6 @@ export async function startSidecarServer({
       sharedQuotaAutoResume.start();
       void syncGeminiWarmKeeper();
       void syncPlatformRulesAndHooks();
-    } else {
-      sharedQuotaAutoResume.stop();
-      sharedGeminiWarmKeeper.stop();
-    }
-    if (!startupHostEnv.hasWindowsHost) return;
-    if (becameLeader) {
       sharedAccountManager.startLifecycleWatcher({ intervalMs: 5000 });
       sharedMemoryManager.startAutoGuard();
       void runLeaderStartupSync();
@@ -5203,7 +5214,6 @@ export async function startSidecarServer({
       sharedGeminiWarmKeeper.stop();
       sharedAccountManager.stopLifecycleWatcher();
       sharedMemoryManager.stopAutoGuard();
-      sharedGeminiWarmKeeper.stop();
       cdpBridge.relinquish?.();
     }
   };
@@ -5212,15 +5222,12 @@ export async function startSidecarServer({
     sharedQuotaAutoResume.start();
     void syncGeminiWarmKeeper();
     void syncPlatformRulesAndHooks();
+    void runLeaderStartupSync();
+    sharedAccountManager.startLifecycleWatcher({ intervalMs: 5000 });
+    sharedMemoryManager.startAutoGuard();
   }
 
   if (!skipWorker && startupHostEnv.hasWindowsHost) {
-    if (leaderLease.isLeader()) {
-      void runLeaderStartupSync();
-      sharedAccountManager.startLifecycleWatcher({ intervalMs: 5000 });
-      sharedMemoryManager.startAutoGuard();
-    }
-
     companionWatchdogTimer = setInterval(() => {
       if (!leaderLease.isLeader()) return;
       void ensureNativeHudHealthy();

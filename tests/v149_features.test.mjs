@@ -89,7 +89,8 @@ function createSampleTelemetryDb(dbPath, nowMs) {
       latest_model TEXT,
       latest_upstream_model TEXT,
       latest_requested_model TEXT,
-      latest_requested_label TEXT
+      latest_requested_label TEXT,
+      latest_model_at_ms INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE safety_audit_ledger (
       event_key TEXT PRIMARY KEY,
@@ -139,14 +140,14 @@ function createSampleTelemetryDb(dbPath, nowMs) {
   db.prepare(`
     INSERT INTO conv_latest_metrics VALUES (
       'conv-a', 234000, 220000, 10000, 4000, 12000, 48000, 42.5, 40.0, 'step', ?, ?,
-      'gemini-4-carbon', 'gemini-4-carbon', 'gemini-4-carbon', 'Carbon'
+      'gemini-4-carbon', 'gemini-4-carbon', 'gemini-4-carbon', 'Carbon', ?
     )
-  `).run(nowMs - 2 * 60_000, nowMs - 2 * 60_000);
+  `).run(nowMs - 2 * 60_000, nowMs - 2 * 60_000, nowMs - 2 * 60_000);
 
   db.close();
 }
 
-test('v1.4.9: 4-pool quota breakdown, runway estimation, and CSV export', () => {
+test('v1.4.9: 4-pool quota breakdown, runway estimation, and CSV export', async () => {
   const tmpDir = makeTempDir('agy-v149-quota-');
   try {
     const nowMs = Date.now();
@@ -192,9 +193,9 @@ test('v1.4.9: 4-pool quota breakdown, runway estimation, and CSV export', () => 
     assert.equal(carbonPool.isSharedPool, true);
     assert.ok(carbonPool.shareOfParent5hPct > 0);
 
-    // CSV export (requests + formula injection guard)
+    // CSV export (requests + formula injection guard + summary mode)
     const convMap = new Map([['conv-a', { title: '=HYPERLINK("bad")', workspace: 'demo' }]]);
-    const csvRes = buildUsageExportCsv(dbPath, {
+    const csvRes = await buildUsageExportCsv(dbPath, {
       mode: 'requests',
       scope: 'global',
       range: 'today',
@@ -204,6 +205,16 @@ test('v1.4.9: 4-pool quota breakdown, runway estimation, and CSV export', () => 
     assert.ok(csvRes.rowCount >= 6);
     assert.ok(csvRes.csv.includes("'=HYPERLINK("), 'formula injection must be escaped');
     assert.ok(csvRes.csv.includes('空闲超时'));
+
+    const summaryCsv = await buildUsageExportCsv(dbPath, {
+      mode: 'summary',
+      scope: 'global',
+      range: 'today',
+    });
+    assert.ok(summaryCsv.csv.startsWith('\uFEFF'));
+    assert.ok(summaryCsv.rowCount >= 3, 'summary CSV must emit model rows');
+    assert.ok(summaryCsv.csv.includes('gemini-4-hydrogen'));
+    assert.ok(summaryCsv.csv.includes('gemini-4-carbon'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -247,6 +258,82 @@ test('v1.4.9: cache drop attribution + cache_drop filter + context hotspots Top 
     assert.equal(hs.items[0].kind, 'tool');
     assert.equal(hs.items[0].toolName, 'run_command');
     assert.ok(hs.items[0].estTokens > 3000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('granular cache drop attribution distinguishes compact_reset, tier_switch, error_retry, host_restart, prefix_break, and cache_evict', async () => {
+  const tmpDir = makeTempDir('agy-cache-drop-granular-');
+  try {
+    const nowMs = Date.now();
+    const dbPath = path.join(tmpDir, 'telemetry_cache.db');
+    createSampleTelemetryDb(dbPath, nowMs);
+    const db = new DatabaseSync(dbPath);
+    const ins = db.prepare(`
+      INSERT INTO step_ledger (
+        conv_id, step_index, step_type, created_at_ms, model, upstream_model, requested_model_label,
+        input_tokens, cache_read_tokens, output_tokens, tool_calls_count, content_chars, thinking_chars,
+        duration_ms, status, error_text, ttft_ms, thinking_tokens
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    // 1. Baseline high cache hit
+    ins.run('conv-g', 1, 'PLANNER_RESPONSE', nowMs - 200_000, 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Medium)', 4_000, 136_000, 500, 1, 500, 100, 1500, 'DONE', '', 300, 100);
+    // 2. CHECKPOINT -> compact_reset (even within 50s!)
+    ins.run('conv-g', 2, 'CHECKPOINT', nowMs - 160_000, null, null, null, 3_000, 137_000, 800, 0, 0, 0, 1000, 'DONE', '', 200, 0);
+    ins.run('conv-g', 3, 'PLANNER_RESPONSE', nowMs - 150_000, 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Medium)', 32_000, 0, 500, 1, 500, 100, 1500, 'DONE', '', 500, 100);
+    // 3. Re-warmed cache
+    ins.run('conv-g', 4, 'PLANNER_RESPONSE', nowMs - 135_000, 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Medium)', 2_000, 74_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 4. Same upstream_model, thinking tier switch medium -> low -> tier_switch
+    ins.run('conv-g', 5, 'PLANNER_RESPONSE', nowMs - 120_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 77_000, 0, 400, 1, 400, 100, 1200, 'DONE', '', 500, 100);
+    // 5. Re-warmed cache (with null raw model, tier only in requested_model_label!)
+    ins.run('conv-g', 6, 'PLANNER_RESPONSE', nowMs - 105_000, null, 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 2_000, 78_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 6. Safety/error blocked request itself -> error_retry
+    ins.run('conv-g', 7, 'PLANNER_RESPONSE', nowMs - 90_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 81_000, 0, 0, 0, 0, 0, 800, 'ERROR', 'blocked by safety', 400, 0);
+    // 7. Re-warmed cache
+    ins.run('conv-g', 8, 'PLANNER_RESPONSE', nowMs - 75_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 2_000, 82_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 8. Intervening ERROR_MESSAGE then retry drops -> error_retry
+    ins.run('conv-g', 9, 'ERROR_MESSAGE', nowMs - 70_000, null, null, null, 0, 0, 0, 0, 0, 0, 0, 'ERROR', 'empty output', 0, 0);
+    ins.run('conv-g', 10, 'PLANNER_RESPONSE', nowMs - 65_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 85_000, 0, 400, 1, 400, 100, 1200, 'DONE', '', 500, 100);
+    // 9. Re-warmed cache
+    ins.run('conv-g', 11, 'PLANNER_RESPONSE', nowMs - 55_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 2_000, 150_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 10. Partial hit (24K system prompt hit, history missed) -> prefix_break
+    ins.run('conv-g', 12, 'PLANNER_RESPONSE', nowMs - 45_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 130_000, 24_054, 400, 1, 400, 100, 1200, 'DONE', '', 500, 100);
+    // 11. Re-warmed cache
+    ins.run('conv-g', 13, 'PLANNER_RESPONSE', nowMs - 35_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 2_000, 155_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 12. Pure active 0% cache miss (same model+tier, 10s later) -> cache_evict
+    ins.run('conv-g', 14, 'PLANNER_RESPONSE', nowMs - 25_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 158_000, 0, 400, 1, 400, 100, 1200, 'DONE', '', 500, 100);
+    // 13. Re-warmed cache
+    ins.run('conv-g', 15, 'PLANNER_RESPONSE', nowMs - 15_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 2_000, 160_000, 400, 1, 400, 100, 1200, 'DONE', '', 250, 100);
+    // 14. Sharp context shrink without CHECKPOINT -> host_restart
+    ins.run('conv-g', 16, 'PLANNER_RESPONSE', nowMs - 5_000, 'gemini-4-hydrogen-low', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen (Low)', 50_000, 0, 400, 1, 400, 100, 1200, 'DONE', '', 500, 100);
+    db.close();
+
+    const res = queryRequestLogs(dbPath, { scope: 'current', range: '7d', convId: 'conv-g', limit: 50, nowMs });
+    const byStep = new Map(res.items.map((it) => [it.stepIndex, it]));
+    assert.equal(byStep.get(3).cacheDropReason, 'compact_reset');
+    assert.equal(byStep.get(5).cacheDropReason, 'tier_switch');
+    assert.match(byStep.get(5).cacheDropDetail, /medium → low/);
+    assert.equal(byStep.get(7).cacheDropReason, 'error_retry');
+    assert.equal(byStep.get(10).cacheDropReason, 'error_retry');
+    assert.equal(byStep.get(12).cacheDropReason, 'prefix_break');
+    assert.match(byStep.get(12).cacheDropDetail, /24K/);
+    assert.equal(byStep.get(14).cacheDropReason, 'cache_evict');
+    assert.equal(byStep.get(16).cacheDropReason, 'host_restart');
+
+    // Cross-page predecessor resolution (step 5 on its own page must still detect tier_switch against step 4)
+    const pagedTier = queryRequestLogs(dbPath, { scope: 'current', range: '7d', convId: 'conv-g', limit: 1, offset: 11, nowMs });
+    assert.equal(pagedTier.items[0].stepIndex, 5);
+    assert.equal(pagedTier.items[0].cacheDropReason, 'tier_switch');
+
+    // Verify CSV export uses refined Chinese labels
+    const csvRes = await buildUsageExportCsv(dbPath, { mode: 'requests', scope: 'current', range: '7d', convId: 'conv-g' });
+    assert.ok(csvRes.csv.includes('对话压缩'));
+    assert.ok(csvRes.csv.includes('切换档位'));
+    assert.ok(csvRes.csv.includes('异常重试'));
+    assert.ok(csvRes.csv.includes('部分失效'));
+    assert.ok(csvRes.csv.includes('节点穿透'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -335,8 +422,8 @@ test('v1.4.9: burn anomaly detection, multi-channel alert notifier, and webhook 
     const second = await notifier.evaluateBurnAnomalies({ nowMs: nowMs + 10_000, force: true });
     assert.equal(second.length, 0);
 
-    // Dismiss clears banner
-    notifier.dismissAlert(triggered[0].id);
+    // Dismiss clears banner and snoozes across restarts via stateFile
+    notifier.dismissAlert(triggered[0].id, { nowMs });
     assert.equal(notifier.getActiveAlerts(nowMs).length, 0);
 
     // Lifecycle task_done transition pushes webhook
@@ -344,6 +431,63 @@ test('v1.4.9: burn anomaly detection, multi-channel alert notifier, and webhook 
     const doneEvents = await notifier.evaluateSessionLifecycle({ active: [], unread: [{ id: 'c1', title: '重构任务' }], allSelectable: [{ id: 'c1', title: '重构任务' }] }, { nowMs: nowMs + 5000 });
     assert.equal(doneEvents.length, 1);
     assert.equal(doneEvents[0].eventType, 'task_done');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('burn alert suppresses healthy high-cache fast coding, 0-trigger audits, and dismissed re-popups across restarts', async () => {
+  const tmpDir = makeTempDir('agy-burn-fp-');
+  try {
+    const nowMs = Date.now();
+    const dbPath = path.join(tmpDir, 'telemetry_cache.db');
+    createSampleTelemetryDb(dbPath, nowMs);
+    const db = new DatabaseSync(dbPath);
+    const insStep = db.prepare(`
+      INSERT INTO step_ledger (
+        conv_id, step_index, step_type, created_at_ms, model, upstream_model, requested_model_label,
+        input_tokens, cache_read_tokens, output_tokens, tool_calls_count, content_chars, thinking_chars,
+        duration_ms, status, error_text, ttft_ms, thinking_tokens
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    // Healthy fast coding: 15 calls in 5 min, 318K uncached+output total (~21K/call), ~91% cache hit -> MUST NOT alert
+    for (let i = 1; i <= 15; i += 1) {
+      insStep.run('conv-healthy', i, 'PLANNER_RESPONSE', nowMs - (16 - i) * 10_000, 'gemini-4-neon', 'gemini-4-neon', 'Neon', 19_000, 210_000, 2_200, 2, 1000, 400, 1800, 'ok', '', 300, 300);
+    }
+    // Routine 0-trigger safety audit with >200K tokens -> MUST NOT alert
+    db.prepare(`
+      INSERT INTO safety_audit_ledger VALUES (
+        'ev-1', 'conv-healthy', ?, 2, 'monitor', 'flash-lite', 500000, 2000, 240000, 1000, 200, 500, 0, 'ok', '', '', 0, 0, 0, ''
+      )
+    `).run(nowMs - 60_000);
+    db.close();
+
+    const anomalies = detectBurnAnomaliesFromDb(dbPath, { nowMs, burnThresholdK: 300 });
+    assert.equal(anomalies.some((a) => a.convId === 'conv-healthy'), false, 'healthy 91%-cache coding and 0-trigger audit must not alert');
+    assert.equal(anomalies.some((a) => a.convId === 'conv-a' && a.kind === 'burn_spike'), true, 'real cache-collapse spike still alerts');
+
+    // Dismiss persists to stateFile and stays suppressed even after cooldown & notifier restart
+    const stateFile = path.join(tmpDir, 'alert_dismiss_state.json');
+    const mkNotifier = () =>
+      createAlertNotifier({
+        cacheDbPath: dbPath,
+        stateFile,
+        cooldownMs: 1_000,
+        dismissSnoozeMs: 60 * 60_000,
+        getPrefs: async () => ({ notify: normalizeNotifyConfig({ burnAlertEnabled: true, burnThresholdK: 250, desktopNotifyEnabled: false, petBubbleAlertEnabled: false }) }),
+      });
+
+    const n1 = mkNotifier();
+    const first = await n1.evaluateBurnAnomalies({ nowMs, force: true });
+    assert.equal(first.length, 1);
+    n1.dismissAlert(first[0].id, { nowMs });
+    assert.equal(n1.getActiveAlerts(nowMs).length, 0);
+
+    // Even 10 minutes later (way past 1s cooldown) AND after a fresh sidecar restart, dismissed alert must NOT pop back up
+    const n2 = mkNotifier();
+    const afterRestart = await n2.evaluateBurnAnomalies({ nowMs: nowMs + 10 * 60_000, force: true });
+    assert.equal(afterRestart.length, 0);
+    assert.equal(n2.getActiveAlerts(nowMs + 10 * 60_000).length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -368,6 +512,11 @@ test('v1.4.9: shell snapshot PreToolUse hook, diff preview, and safe rollback in
     fs.writeFileSync(targetFile, 'line1\nline2-before-cmd\n', 'utf8');
 
     assert.equal(shouldSnapshotCommand('git status'), false);
+    assert.equal(shouldSnapshotCommand('git commit -m "feat"'), false);
+    assert.equal(shouldSnapshotCommand('git push origin main'), false);
+    assert.equal(shouldSnapshotCommand('npm run sync'), false);
+    assert.equal(shouldSnapshotCommand('node -e "console.log(123)"'), false);
+    assert.equal(shouldSnapshotCommand('node "C:\\Users\\demo\\.gemini\\antigravity\\brain\\abc\\scratch\\inspect.mjs"'), false);
     assert.equal(shouldSnapshotCommand('node -e "fs.writeFileSync(\'app.txt\', \'x\')"'), true);
 
     const prevEnv = process.env.AGY_MONITOR_PLUGIN_DATA_DIR;
@@ -382,7 +531,7 @@ test('v1.4.9: shell snapshot PreToolUse hook, diff preview, and safe rollback in
         toolCall: {
           id: 'tc-1',
           name: 'run_command',
-          args: { CommandLine: 'node -e "modify app.txt"' },
+          args: { CommandLine: 'node -e "fs.writeFileSync(\'app.txt\', \'mutated\')"' },
         },
       });
       assert.deepEqual(hookRes, { decision: 'allow' });
@@ -422,6 +571,11 @@ test('v1.4.9: output slim PreToolUse hook & large log compression', () => {
   const tmpDir = makeTempDir('agy-v149-slim-');
   try {
     assert.equal(shouldSlimCommand('npm test'), true);
+    assert.equal(shouldSlimCommand('npm run build'), true);
+    assert.equal(shouldSlimCommand('npm run sync'), false);
+    assert.equal(shouldSlimCommand('npm run pack'), false);
+    assert.equal(shouldSlimCommand('git diff --stat'), false);
+    assert.equal(shouldSlimCommand('git log -n 5'), false);
     assert.equal(shouldSlimCommand('npm run dev', { IsDaemon: true }), false);
     assert.equal(shouldSlimCommand('rm -rf dist'), false);
     assert.equal(shouldSlimCommand('git status'), false);

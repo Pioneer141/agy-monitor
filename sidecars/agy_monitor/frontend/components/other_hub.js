@@ -244,7 +244,7 @@ export function createOtherHub({
       webhookChannel: "feishu",
       webhookUrl: "",
       hasWebhookSecret: false,
-      burnThresholdK: 300,
+      burnThresholdK: 600,
       events: { taskDone: true, waitingApproval: true, burnAlert: true },
     },
     pluginAudit: null,
@@ -1962,6 +1962,11 @@ export function createOtherHub({
       }
       if (prefs.geminiNet && typeof prefs.geminiNet === "object") {
         state.geminiNet = { ...state.geminiNet, ...prefs.geminiNet };
+      }
+      if (prefs.platformCapabilities && typeof prefs.platformCapabilities === "object") {
+        const supportsPet = prefs.platformCapabilities.supportsDesktopPet !== false;
+        const petRow = petBubbleAlertCheckEl?.closest?.("label") || petBubbleAlertCheckEl?.parentElement;
+        if (petRow) petRow.hidden = !supportsPet;
       }
       if (prefs.geminiWarmStatus && typeof prefs.geminiWarmStatus === "object") {
         state.geminiWarmStatus = prefs.geminiWarmStatus;

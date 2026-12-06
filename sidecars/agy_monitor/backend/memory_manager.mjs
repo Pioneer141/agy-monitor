@@ -88,13 +88,19 @@ export function buildZeroInvasiveGoEnvScript(rawSlim) {
   const gcPct = cfg.goGcPercent >= 25 && cfg.goGcPercent <= 100 ? cfg.goGcPercent : 50;
   const winEnableCmd = `[Environment]::SetEnvironmentVariable('GOMEMLIMIT','${memMb}MiB','User'); [Environment]::SetEnvironmentVariable('GOGC','${gcPct}','User')`;
   const winDisableCmd = `[Environment]::SetEnvironmentVariable('GOMEMLIMIT',$null,'User'); [Environment]::SetEnvironmentVariable('GOGC',$null,'User')`;
+  const macEnableCmd = `launchctl setenv GOMEMLIMIT ${memMb}MiB && launchctl setenv GOGC ${gcPct}`;
+  const macDisableCmd = `launchctl unsetenv GOMEMLIMIT && launchctl unsetenv GOGC`;
   const posixEnableCmd = `export GOMEMLIMIT=${memMb}MiB GOGC=${gcPct}`;
+  const posixDisableCmd = `unset GOMEMLIMIT GOGC`;
   return {
     goMemLimit: `${memMb}MiB`,
     goGcPercent: gcPct,
     winEnableCmd,
     winDisableCmd,
+    macEnableCmd,
+    macDisableCmd,
     posixEnableCmd,
+    posixDisableCmd,
   };
 }
 
@@ -130,6 +136,157 @@ function isCompanionProcessName(name) {
 
 function isLanguageServerName(name) {
   return String(name || '').toLowerCase().startsWith('language_server');
+}
+
+export function parseMacVmStatAvailableMb(vmStatOutput, totalMb) {
+  const text = String(vmStatOutput || '');
+  if (!text) return null;
+  const pageMatch = /page\s+size\s+of\s+(\d+)\s+bytes/i.exec(text);
+  const pageSize = pageMatch ? Number(pageMatch[1]) : 4096;
+  const readPages = (label) => {
+    const m = new RegExp(`^${label}:\\s+(\\d+)\\.?`, 'im').exec(text);
+    return m ? Number(m[1]) : 0;
+  };
+  const availPages =
+    readPages('Pages free') +
+    readPages('Pages inactive') +
+    readPages('Pages speculative') +
+    readPages('Pages purgeable');
+  if (!Number.isFinite(availPages) || availPages <= 0) return null;
+  const availMb = Math.round((availPages * pageSize) / (1024 * 1024));
+  return totalMb > 0 ? Math.min(totalMb, availMb) : availMb;
+}
+
+export function parseLinuxMeminfo(meminfoText) {
+  const text = String(meminfoText || '');
+  const readKb = (key) => {
+    const m = new RegExp(`^${key}:\\s+(\\d+)\\s*kB`, 'im').exec(text);
+    return m ? Number(m[1]) : 0;
+  };
+  const totalKb = readKb('MemTotal');
+  const availKb = readKb('MemAvailable') || readKb('MemFree') + readKb('Buffers') + readKb('Cached');
+  if (totalKb <= 0) return null;
+  const totalMb = Math.round(totalKb / 1024);
+  const availableMb = Math.min(totalMb, Math.round(availKb / 1024));
+  const loadPct = Math.max(0, Math.min(100, Math.round(((totalMb - availableMb) / totalMb) * 100)));
+  return { totalMb, availableMb, loadPct };
+}
+
+/**
+ * Capture real Antigravity process & system memory snapshot on macOS (`ps` + `vm_stat`)
+ * and Linux (`ps` + `/proc/meminfo`) without Windows companion binaries.
+ */
+export async function capturePosixMemorySnapshot(
+  extraPids = [],
+  { platform = process.platform, execFileFn = execFileAsync, readFileFn = fsp.readFile, totalmemFn = os.totalmem, freememFn = os.freemem } = {},
+) {
+  const extraSet = new Set(
+    (Array.isArray(extraPids) ? extraPids : [...extraPids])
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0),
+  );
+  extraSet.add(process.pid);
+
+  let totalMb = Math.round((totalmemFn() || 0) / (1024 * 1024));
+  let availMb = Math.round((freememFn() || 0) / (1024 * 1024));
+  let loadPct = totalMb > 0 ? Math.max(0, Math.min(100, Math.round(((totalMb - availMb) / totalMb) * 100))) : 0;
+
+  if (platform === 'darwin') {
+    try {
+      const { stdout } = await execFileFn('/usr/bin/vm_stat', [], { timeout: 3000 });
+      const parsedAvail = parseMacVmStatAvailableMb(stdout, totalMb);
+      if (parsedAvail !== null) {
+        availMb = parsedAvail;
+        loadPct = totalMb > 0 ? Math.max(0, Math.min(100, Math.round(((totalMb - availMb) / totalMb) * 100))) : 0;
+      }
+    } catch {
+      // fall back to os.freemem
+    }
+  } else if (platform === 'linux') {
+    try {
+      const raw = await readFileFn('/proc/meminfo', 'utf8');
+      const parsed = parseLinuxMeminfo(raw);
+      if (parsed) {
+        totalMb = parsed.totalMb;
+        availMb = parsed.availableMb;
+        loadPct = parsed.loadPct;
+      }
+    } catch {
+      // fall back to os.freemem
+    }
+  }
+
+  const psArgs = platform === 'darwin' ? ['-axo', 'pid=,ppid=,rss=,comm=,args='] : ['-eo', 'pid=,ppid=,rss=,comm=,args='];
+  let psOut = '';
+  try {
+    const res = await execFileFn('ps', psArgs, { timeout: 5000 });
+    psOut = String(res?.stdout || '');
+  } catch {
+    return buildFallbackSelfSnapshot([...extraSet]);
+  }
+
+  const processes = [];
+  let totalRssMb = 0;
+  for (const line of psOut.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    const rssKb = Number(m[3]);
+    const comm = path.basename(m[4] || '');
+    const args = String(m[5] || '');
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+
+    const commLow = comm.toLowerCase();
+    const argsLow = args.toLowerCase();
+    const isTracked =
+      extraSet.has(pid) ||
+      commLow.startsWith('antigravity') ||
+      commLow.startsWith('language_server') ||
+      commLow.startsWith('agy_desktop_pet') ||
+      argsLow.includes('/antigravity.app/') ||
+      argsLow.includes('/antigravity/antigravity') ||
+      argsLow.includes('language_server_');
+    if (!isTracked) continue;
+
+    const normName = commLow.startsWith('antigravity') || argsLow.includes('/antigravity.app/')
+      ? 'antigravity'
+      : commLow.startsWith('language_server') || argsLow.includes('language_server_')
+        ? 'language_server'
+        : commLow.startsWith('agy_desktop_pet')
+          ? 'agy_desktop_pet'
+          : comm;
+    const rssMb = round1(rssKb / 1024);
+    totalRssMb += rssMb;
+    processes.push({
+      pid,
+      ppid,
+      name: normName,
+      hasMainWindow: normName === 'antigravity' && !argsLow.includes('--type='),
+      uiaLoaded: false,
+      privateWsMb: rssMb,
+      workingSetMb: rssMb,
+      privateCommitMb: rssMb,
+      uptimeSec: pid === process.pid ? Math.round(process.uptime?.() || 0) : 0,
+      isPluginSelf: pid === process.pid,
+    });
+  }
+
+  if (processes.length === 0) {
+    return buildFallbackSelfSnapshot([...extraSet]);
+  }
+
+  return {
+    ok: true,
+    ts: Date.now(),
+    supportedScope: platform === 'darwin' ? 'full-macos' : 'full-linux',
+    system: { totalMb, availableMb: availMb, loadPct },
+    totalPrivateWsMb: round1(totalRssMb),
+    totalWorkingSetMb: round1(totalRssMb),
+    totalPrivateCommitMb: round1(totalRssMb),
+    processCount: processes.length,
+    processes,
+  };
 }
 
 function buildFallbackSelfSnapshot(extraPids = []) {
@@ -495,6 +652,9 @@ export function createMemoryManager({
     }
     const exePath = await resolveHelperExe();
     if (!exePath) {
+      if (process.platform === 'darwin' || process.platform === 'linux') {
+        return capturePosixMemorySnapshot([...extraPidSet]);
+      }
       return buildFallbackSelfSnapshot([...extraPidSet]);
     }
     try {
@@ -519,10 +679,13 @@ export function createMemoryManager({
     }
     const exePath = await resolveHelperExe();
     if (!exePath) {
-      const snap = buildFallbackSelfSnapshot([...extraPidSet]);
+      const snap =
+        process.platform === 'darwin' || process.platform === 'linux'
+          ? await capturePosixMemorySnapshot([...extraPidSet])
+          : buildFallbackSelfSnapshot([...extraPidSet]);
       return {
         ok: true,
-        trimmedCount: 1,
+        trimmedCount: 0,
         failedCount: 0,
         beforeTotalPrivateWsMb: snap.totalPrivateWsMb,
         afterTotalPrivateWsMb: snap.totalPrivateWsMb,

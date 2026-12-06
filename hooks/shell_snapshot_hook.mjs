@@ -21,7 +21,13 @@ const MAX_SNAPSHOTS = 60;
 const TTL_MS = 14 * 24 * 3600 * 1000;
 
 const READONLY_CMD_RE =
-  /^\s*(?:(?:cd|Set-Location|Push-Location)\s+[^;&|\r\n]+[;&]+\s*)*(?:git\s+(?:status|log|diff|show|branch|tag|rev-parse|remote|describe|ls-files|blame|shortlog|config\s+--get)\b|ls\b|dir\b|pwd\b|Get-ChildItem\b|Get-Location\b|Get-Content\b|cat\b|head\b|tail\b|type\b|echo\b|Write-Output\b|which\b|where\b|Get-Command\b|rg\b|grep\b|Select-String\b|findstr\b|wc\b|stat\b|node\s+(?:-v|--version)\b|npm\s+(?:-v|--version|test|run\s+test|run\s+lint|run\s+check)\b|gh\s+(?:pr|issue|release|repo|run)\s+(?:view|list|status)\b)/i;
+  /^\s*(?:(?:cd|Set-Location|Push-Location)\s+[^;&|\r\n]+[;&]+\s*)*(?:git\s+(?:status|log|diff|show|branch|tag|rev-parse|remote|describe|ls-files|blame|shortlog|config\s+--get|commit|push|fetch|stash\s+list)\b|ls\b|dir\b|pwd\b|Get-ChildItem\b|Get-Location\b|Get-Content\b|cat\b|head\b|tail\b|type\b|echo\b|Write-Output\b|which\b|where\b|Get-Command\b|rg\b|grep\b|Select-String\b|findstr\b|wc\b|stat\b|node\s+(?:-v|--version)\b|npm\s+(?:-v|--version|test|run\s+(?:test|lint|check|sync)\b)|gh\s+(?:pr|issue|release|repo|run)\s+(?:view|list|status)\b)/i;
+
+const INLINE_EVAL_RE = /^\s*(?:node\s+(?:-e|--eval)\b|python(?:3)?\s+-c\b)/i;
+const INLINE_MUTATION_HINT_RE =
+  /(?:writeFile|appendFile|unlink|rmSync|rmdir|mkdir|renameSync|copyFile|truncate|chmod|createWriteStream|open\([^)]*['"][wa+]|shutil\.|os\.remove|os\.unlink|Path\([^)]*\)\.write_|child_process|execSync|execFileSync|spawnSync|>>?)/i;
+const SCRATCH_SCRIPT_RE =
+  /^\s*(?:node|python(?:3)?)\s+["']?[^"'\r\n]*[\\/]\.gemini[\\/]antigravity[\\/]brain[\\/][^"'\r\n]*[\\/]scratch[\\/][^"'\r\n]+["']?\s*$/i;
 
 const WRITE_HINT_RE =
   /(?:>>?|\b(?:rm|del|erase|rmdir|mv|move|cp|copy|mkdir|md|touch|sed|awk|perl|python|python3|node|pwsh|powershell|npm|pnpm|yarn|npx|cargo|go|pip|uv|git\s+(?:checkout|reset|clean|rebase|merge|apply|am|revert|rm|mv|cherry-pick|restore|pull)|Remove-Item|Move-Item|Copy-Item|Set-Content|Add-Content|Out-File|New-Item|Rename-Item|Clear-Content|Expand-Archive|Compress-Archive)\b)/i;
@@ -83,6 +89,13 @@ export function shouldSnapshotCommand(commandLine) {
   const cmd = String(commandLine || '').trim();
   if (!cmd || cmd.length < 2) return false;
   if (READONLY_CMD_RE.test(cmd) && !/[>]|(?:;\s*|\|\|\s*|&&\s*)(?:rm|del|mv|Remove-Item|Set-Content|Out-File|git\s+(?:reset|checkout|clean|restore))/i.test(cmd)) {
+    return false;
+  }
+  // Skip read-only inline eval probes (e.g. `node -e "console.log(...)"`) & external brain/scratch diagnostic scripts
+  if (INLINE_EVAL_RE.test(cmd) && !INLINE_MUTATION_HINT_RE.test(cmd)) {
+    return false;
+  }
+  if (SCRATCH_SCRIPT_RE.test(cmd)) {
     return false;
   }
   return WRITE_HINT_RE.test(cmd);

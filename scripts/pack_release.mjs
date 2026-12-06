@@ -32,6 +32,7 @@ const RELEASE_ROOT_FILES = [
 
 const RELEASE_DIRS = [
   'assets',
+  'cli',
   'hooks',
   'rules',
   'sidecars',

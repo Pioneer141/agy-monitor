@@ -27,7 +27,7 @@ const DEFAULT_TARGET_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins
 const DEFAULT_USER_PREFS_FILE = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-monitor', 'user_prefs.json');
 
 const ROOT_FILES = ['plugin.json', 'package.json', 'hooks.json', 'mcp_config.json', 'README.md'];
-const MIRROR_DIRS = ['assets', 'sidecars', 'hooks', 'skills'];
+const MIRROR_DIRS = ['assets', 'cli', 'sidecars', 'hooks', 'skills'];
 
 function removeExistingSafely(targetDir) {
   const st = fs.lstatSync(targetDir, { throwIfNoEntry: false });

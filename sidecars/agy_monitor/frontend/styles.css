@@ -17283,9 +17283,30 @@ html.ui-minimal .ctx-hotspots-drawer {
   color: var(--accent-danger);
 }
 
+.req-cache-drop-badge.is-evict {
+  background: color-mix(in srgb, var(--accent-amber) 14%, var(--accent-danger-bg));
+  color: color-mix(in srgb, var(--accent-amber) 55%, var(--accent-danger));
+}
+
 .req-cache-drop-badge.is-switch {
   background: var(--accent-blue-bg);
   color: var(--accent-blue);
+}
+
+.req-cache-drop-badge.is-tier {
+  background: color-mix(in srgb, var(--accent-blue) 12%, var(--accent-teal-bg));
+  color: color-mix(in srgb, var(--accent-blue) 55%, var(--accent-teal));
+}
+
+.req-cache-drop-badge.is-compact {
+  background: var(--accent-teal-bg);
+  color: var(--accent-teal);
+}
+
+.req-cache-drop-badge.is-error {
+  background: var(--accent-danger-bg);
+  color: var(--accent-danger);
+  border: 1px solid color-mix(in srgb, var(--accent-danger) 35%, transparent);
 }
 
 .req-cache-drop-badge.is-restart {
@@ -17648,4 +17669,22 @@ html.ui-minimal #panelGeneral .token-title-bar.is-compact-total .token-total-cou
 html.ui-minimal #panelGeneral .token-title-bar.is-compact-total .token-total-cost {
   font-size: 11px;
 }
+
+/* Cross-platform capability guards (macOS / Linux / Headless) */
+body.is-no-backdrop [data-host-mode="backdrop"] {
+  display: none !important;
+}
+
+body.is-no-asar [data-host-mode="inject"],
+body.is-no-asar [data-hud-mode="asar"],
+body.is-no-asar [data-hud-mode="uia"],
+body.is-no-asar #nativeHudAutoReinjectBtn {
+  display: none !important;
+}
+
+body.is-headless #backdropCompanionBox,
+body.is-headless #nativeHudCard {
+  display: none !important;
+}
+
 

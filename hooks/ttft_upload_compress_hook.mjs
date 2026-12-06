@@ -320,6 +320,29 @@ export async function evaluateTtftUploadHook(payload = {}, options = {}) {
     process.env.AGY_MONITOR_APP_DATA_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity');
 
+  const uploadDir =
+    (typeof options.uploadDir === 'string' && options.uploadDir.trim()) ||
+    resolveUploadDir(payload, appDataDir);
+  if (!uploadDir) return {};
+
+  let uploadDirStat;
+  try {
+    uploadDirStat = fs.statSync(uploadDir);
+  } catch {
+    return {};
+  }
+  if (!uploadDirStat.isDirectory()) return {};
+
+  const freshWindowMs =
+    typeof options.freshWindowMs === 'number' && Number.isFinite(options.freshWindowMs)
+      ? options.freshWindowMs
+      : UPLOAD_FRESH_WINDOW_MS;
+  // Fast-path (<1ms): if `.user_uploaded/` itself has not been modified within the fresh window,
+  // exit immediately before even reading user_prefs.json, readdirSync, or per-file statSync.
+  if (freshWindowMs > 0 && nowMs - uploadDirStat.mtimeMs > freshWindowMs) {
+    return {};
+  }
+
   const candidateDirs = resolvePluginDataDirs(options.pluginDataDir, appDataDir);
   const { prefs, activeDataDir } = readLatestUserPrefs(candidateDirs);
   // Default ON when ttftBoost is unset (aligned with DEFAULT_BOOST_CONFIG.ttftBoost === true);
@@ -328,10 +351,20 @@ export async function evaluateTtftUploadHook(payload = {}, options = {}) {
     return {};
   }
 
-  const uploadDir =
-    (typeof options.uploadDir === 'string' && options.uploadDir.trim()) ||
-    resolveUploadDir(payload, appDataDir);
-  if (!uploadDir || !fs.existsSync(uploadDir)) return {};
+  const convId =
+    typeof payload.conversationId === 'string' && payload.conversationId.trim()
+      ? payload.conversationId.trim()
+      : 'default';
+  const statePath = safeConvStateFile(activeDataDir, convId);
+  const prevState = readJsonSafe(statePath) || {};
+  if (
+    typeof prevState.lastDirMtimeMs === 'number' &&
+    Math.abs(prevState.lastDirMtimeMs - uploadDirStat.mtimeMs) < 2 &&
+    prevState.files &&
+    typeof prevState.files === 'object'
+  ) {
+    return {};
+  }
 
   let names;
   try {
@@ -341,18 +374,7 @@ export async function evaluateTtftUploadHook(payload = {}, options = {}) {
   }
   if (!names || names.length === 0) return {};
 
-  const convId =
-    typeof payload.conversationId === 'string' && payload.conversationId.trim()
-      ? payload.conversationId.trim()
-      : 'default';
-  const statePath = safeConvStateFile(activeDataDir, convId);
-  const prevState = readJsonSafe(statePath) || {};
   const processed = prevState.files && typeof prevState.files === 'object' ? { ...prevState.files } : {};
-
-  const freshWindowMs =
-    typeof options.freshWindowMs === 'number' && Number.isFinite(options.freshWindowMs)
-      ? options.freshWindowMs
-      : UPLOAD_FRESH_WINDOW_MS;
   const minImageBytes =
     typeof options.minImageBytes === 'number' && Number.isFinite(options.minImageBytes)
       ? options.minImageBytes
@@ -423,8 +445,12 @@ export async function evaluateTtftUploadHook(payload = {}, options = {}) {
   }
 
   if (candidates.length === 0) {
-    if (stateDirty) {
-      writeJsonAtomicSync(statePath, { files: processed, updatedAtMs: nowMs });
+    if (stateDirty || prevState.lastDirMtimeMs !== uploadDirStat.mtimeMs) {
+      writeJsonAtomicSync(statePath, {
+        files: processed,
+        lastDirMtimeMs: uploadDirStat.mtimeMs,
+        updatedAtMs: nowMs,
+      });
     }
     return {};
   }
@@ -501,7 +527,19 @@ export async function evaluateTtftUploadHook(payload = {}, options = {}) {
         delete processed[oldKey];
       }
     }
-    writeJsonAtomicSync(statePath, { files: processed, updatedAtMs: nowMs });
+    let finalDirMtimeMs = null;
+    if (selected.length === candidates.length) {
+      try {
+        finalDirMtimeMs = fs.statSync(uploadDir).mtimeMs;
+      } catch {
+        finalDirMtimeMs = uploadDirStat.mtimeMs;
+      }
+    }
+    writeJsonAtomicSync(statePath, {
+      files: processed,
+      ...(typeof finalDirMtimeMs === 'number' ? { lastDirMtimeMs: finalDirMtimeMs } : {}),
+      updatedAtMs: nowMs,
+    });
     pruneOldStates(path.dirname(statePath), path.basename(statePath), nowMs);
   }
 

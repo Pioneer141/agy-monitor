@@ -41,6 +41,7 @@ import { findAntigravityExePath } from './cdp_theme_bridge.mjs';
 import { restoreHostOpacityFallback } from './backdrop_manager.mjs';
 import { lookupAsarNode } from './hud_injector.mjs';
 import { normalizeQuotaSummary } from './quota.mjs';
+import { detectSystemProxyUrlSync } from './proxy_manager.mjs';
 import { detectWindowsHostEnv } from './wsl_bridge.mjs';
 
 const __accountsFilename = fileURLToPath(import.meta.url);
@@ -771,6 +772,11 @@ export async function resolveSystemProxyUrl(
         return null;
       }
       return parseWindowsProxyServer(winProxy.proxyServer, target.protocol);
+    }
+  } else if (platform === 'darwin' || platform === 'linux') {
+    const posixProxy = detectSystemProxyUrlSync({ env, platform });
+    if (posixProxy) {
+      return parseWindowsProxyServer(posixProxy, target.protocol);
     }
   }
 
@@ -5957,6 +5963,7 @@ export function createAccountManager({
     autoResume = true,
     resumePrompt = DEFAULT_RESUME_PROMPT,
     skipPreQuotaCheck = false,
+    skipRelaunch = false,
     extraResumeConversations = [],
   } = {}) {
     if (!activeDriver.isSupported()) {
@@ -6157,7 +6164,9 @@ export function createAccountManager({
       }
 
       const launchCfg = await activeDriver.detectAntigravityLaunchConfig();
-      if (!launchCfg?.exePath) {
+      const isHeadlessFileDriver = activeDriver.backend === 'linux-encrypted-file';
+      const shouldSkipRelaunch = Boolean(skipRelaunch || (isHeadlessFileDriver && !launchCfg?.exePath));
+      if (!shouldSkipRelaunch && !launchCfg?.exePath) {
         return { ok: false, status: 500, error: '未定位到 Antigravity.exe 路径，无法自动重启' };
       }
 
@@ -6230,17 +6239,22 @@ export function createAccountManager({
         }
       });
 
+      const headlessKeyPath =
+        typeof activeDriver.getHeadlessKeyPath === 'function' ? activeDriver.getHeadlessKeyPath() : '';
       const txData = {
         id: txId,
         mode: 'switch',
         stage: 'queued',
+        driverBackend: activeDriver.backend || '',
+        ...(headlessKeyPath ? { headlessKeyPath } : {}),
+        ...(shouldSkipRelaunch ? { skipRelaunch: true } : {}),
         targetAccountId: target.id,
         targetEmail: target.email,
         previousEmail: liveInfo.email || '',
         roamingDir: activeDriver.getRoamingDir(),
-        antigravityExe: launchCfg.exePath,
-        launchArgs: launchCfg.launchArgs || '',
-        workDir: launchCfg.workDir || '',
+        antigravityExe: launchCfg?.exePath || '',
+        launchArgs: launchCfg?.launchArgs || '',
+        workDir: launchCfg?.workDir || '',
         ...(toolReady?.exePath ? { accountToolExe: toolReady.exePath } : {}),
         ...(onboardingSync ? { onboardingSync } : {}),
         payloadFile,

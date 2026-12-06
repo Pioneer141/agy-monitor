@@ -99,7 +99,7 @@ export const BOOST_ITEMS = Object.freeze([
     title: "防审省额度",
     shortDesc: "顺应白名单减少误审，监测隐性消耗",
     intro:
-      "启用后引导 AI 顺应官方白名单：常规读文件直走原生工具、少拼复杂管道命令、避开高敏规则误报，并提供 4× 自定义代理自检与后台三级审查消耗监测，减少静默扣额。",
+      "启用后引导 AI 顺应官方白名单：常规读文件直走原生工具、少拼复杂管道命令、避开高敏规则误报，并监测后台三级外审消耗与 429 限流。",
     hasLiveAudit: true,
   }),
   Object.freeze({
@@ -217,10 +217,10 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   const auditPanelEl = document.getElementById("boostDetailAudit");
   const auditBadgeEl = document.getElementById("boostDetailAuditBadge");
   const auditRefreshBtn = document.getElementById("boostDetailAuditRefreshBtn");
-  const audit4xValEl = document.getElementById("boostAudit4xVal");
   const auditS1ValEl = document.getElementById("boostAuditS1Val");
   const auditS2ValEl = document.getElementById("boostAuditS2Val");
   const auditS3ValEl = document.getElementById("boostAuditS3Val");
+  const audit429ValEl = document.getElementById("boostAudit429Val");
   const auditSummaryEl = document.getElementById("boostAuditSummary");
   const runtimePanelEl = document.getElementById("boostDetailRuntime");
   const runtimeTitleEl = document.getElementById("boostRuntimeTitle");
@@ -465,19 +465,13 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       auditBadgeEl.textContent = lvl === "danger" ? "高风险" : lvl === "warn" ? "有隐性消耗" : "状态良好";
       auditBadgeEl.className = `other-status-pill ${lvl === "danger" ? "is-off" : lvl === "warn" ? "is-warn" : "is-on"}`;
     }
-    if (audit4xValEl) {
-      const ca = data.customAgents || {};
-      audit4xValEl.textContent = ca.risk4x
-        ? `检出 ${ca.hits?.length || 1} 处 (4×)`
-        : `安全 1× (${ca.installedPlugins || 0} 插件)`;
-    }
     if (auditS1ValEl) {
       const s1 = data.stage1 || {};
       auditS1ValEl.textContent = s1.total > 0 ? `${s1.allowed}/${s1.total} (${s1.allowPct}%)` : "暂无记录";
     }
     if (auditS2ValEl) {
       const s2 = data.stage2 || {};
-      auditS2ValEl.textContent = `${s2.calls || 0} 次 · ${s2.rateLimited429 || 0} 次 429`;
+      auditS2ValEl.textContent = `${s2.calls || 0} 次 · ${s2.triggered || 0} 次报风险`;
     }
     if (auditS3ValEl) {
       const s3 = data.stage3 || {};
@@ -485,6 +479,10 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
         (s3.calls || 0) > 0
           ? `${s3.calls} 次 (${formatAuditChars(s3.totalChars)})`
           : "0 次 (0 消耗)";
+    }
+    if (audit429ValEl) {
+      const rl = Number(data.stage2?.rateLimited429 || 0);
+      audit429ValEl.textContent = rl > 0 ? `${rl} 次限流` : "0 次 (正常)";
     }
     if (auditSummaryEl) {
       auditSummaryEl.textContent = data.summary || "只读监测完成";

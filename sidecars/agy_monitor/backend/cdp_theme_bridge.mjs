@@ -30,6 +30,11 @@ import {
   resolveWslGatewayIp,
   toWindowsPath,
 } from './wsl_bridge.mjs';
+import {
+  findPosixAntigravityApp,
+  getPlatformCapabilities,
+  isHeadlessLinux,
+} from './platform_caps.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -234,11 +239,97 @@ async function createWindowsShortcutLnk({
  * and without touching app.asar or any installation files.
  * Supports both native Windows and Win + WSL2 via Windows NTFS staging dir.
  */
-export async function ensureCdpLauncher(paths, cdpPort = DEFAULT_CDP_PORT) {
-  const hostInfo = detectWindowsHostEnv();
+export async function ensureCdpLauncher(
+  paths,
+  cdpPort = DEFAULT_CDP_PORT,
+  { platform = process.platform, homeDir = os.homedir(), env = process.env } = {},
+) {
+  const hostInfo =
+    platform === process.platform && env === process.env
+      ? detectWindowsHostEnv()
+      : detectWindowsHostEnv({ platform, env, procVersion: '' });
   const port = clampInt(cdpPort, 1024, 65535, DEFAULT_CDP_PORT);
-  const { exeWin, exeFound } = await resolveAntigravityExePathAsync(hostInfo);
   const cdpArg = `--remote-debugging-port=${port}`;
+
+  // macOS & Linux Desktop clean CDP launcher generation (never modifies app.asar / codesign)
+  if (!hostInfo.hasWindowsHost && platform !== 'win32') {
+    const headless = isHeadlessLinux({ platform, env, isWsl: false });
+    const appInfo = findPosixAntigravityApp({ platform, homeDir, env });
+    const dataDir = paths?.pluginDataDir || '';
+
+    if (platform === 'darwin') {
+      const bundle = appInfo.appBundlePath || '/Applications/Antigravity.app';
+      const launchCommand = `open -na "${bundle}" --args ${cdpArg}`;
+      const launcherCommandPath = dataDir ? path.join(dataDir, '启动_Antigravity_CDP.command') : '';
+      if (launcherCommandPath) {
+        const script = [
+          '#!/usr/bin/env bash',
+          '# 零修改 app.asar，不破 Apple 签名：以 CDP 调试端口启动 Antigravity',
+          launchCommand,
+          '',
+        ].join('\n');
+        await fsp.mkdir(path.dirname(launcherCommandPath), { recursive: true }).catch(() => {});
+        await atomicWriteText(launcherCommandPath, script).catch(() => {});
+        await fsp.chmod(launcherCommandPath, 0o755).catch(() => {});
+      }
+      const info = {
+        port,
+        exePath: appInfo.executablePath || bundle,
+        exeFound: Boolean(appInfo.executablePath || appInfo.appBundlePath),
+        launcherVbsPath: '',
+        launcherCmdPath: launcherCommandPath,
+        shortcutLnkPath: launcherCommandPath,
+        launchCommand,
+        directArgs: cdpArg,
+      };
+      cachedLauncherSnapshot = info;
+      return info;
+    }
+
+    // Linux Desktop (.sh + .desktop) or Headless Linux (no launcher)
+    const exe = appInfo.executablePath || 'antigravity';
+    const launchCommand = `"${exe}" ${cdpArg}`;
+    let launcherShPath = '';
+    let desktopEntryPath = '';
+    if (!headless && dataDir) {
+      launcherShPath = path.join(dataDir, 'launch_antigravity_cdp.sh');
+      desktopEntryPath = path.join(dataDir, 'agy-antigravity-cdp.desktop');
+      const shContent = [
+        '#!/usr/bin/env bash',
+        '# Launch Antigravity with CDP port (zero app.asar modification)',
+        `nohup ${launchCommand} >/dev/null 2>&1 &`,
+        '',
+      ].join('\n');
+      const desktopContent = [
+        '[Desktop Entry]',
+        'Type=Application',
+        `Name=Antigravity (AGY CDP :${port})`,
+        `Comment=Start Antigravity with AGY Console CDP port ${port}`,
+        `Exec=${launchCommand}`,
+        'Terminal=false',
+        'Categories=Development;IDE;',
+        '',
+      ].join('\n');
+      await fsp.mkdir(dataDir, { recursive: true }).catch(() => {});
+      await atomicWriteText(launcherShPath, shContent).catch(() => {});
+      await fsp.chmod(launcherShPath, 0o755).catch(() => {});
+      await atomicWriteText(desktopEntryPath, desktopContent).catch(() => {});
+    }
+    const info = {
+      port,
+      exePath: exe,
+      exeFound: Boolean(appInfo.executablePath),
+      launcherVbsPath: '',
+      launcherCmdPath: launcherShPath,
+      shortcutLnkPath: desktopEntryPath,
+      launchCommand,
+      directArgs: cdpArg,
+    };
+    cachedLauncherSnapshot = info;
+    return info;
+  }
+
+  const { exeWin, exeFound } = await resolveAntigravityExePathAsync(hostInfo);
 
   let launcherVbsPosix = paths?.cdpLauncherVbs || '';
   let launcherVbsWin = launcherVbsPosix;
@@ -1777,6 +1868,10 @@ export function createCdpThemeBridge(
       relinquishHostControl();
       return getStatus(themes);
     }
+    if (isHeadlessLinux()) {
+      ensureLoops(false);
+      return getStatus(themes);
+    }
     latestThemes = themes;
     if (options.hostLanguage === 'zh-CN' || options.hostLanguage === 'en') {
       latestHostLanguage = options.hostLanguage;
@@ -1884,6 +1979,7 @@ export function createCdpThemeBridge(
 
   const getStatus = (themes = latestThemes || {}) => {
     const hostInfo = detectWindowsHostEnv();
+    const caps = getPlatformCapabilities({ isWsl: hostInfo.isWsl, hasWindowsHost: hostInfo.hasWindowsHost });
     const port = clampInt(themes?.cdpPort, 1024, 65535, activePort || DEFAULT_CDP_PORT);
     const exePath = cachedLauncherSnapshot?.exePath || findAntigravityExePath();
     const connected = hasOpenSessions();
@@ -1894,11 +1990,13 @@ export function createCdpThemeBridge(
         break;
       }
     }
-    const lnkPath = cachedLauncherSnapshot?.shortcutLnkPath || paths?.cdpShortcutLnk || '';
-    const vbsPath = cachedLauncherSnapshot?.launcherVbsPath || paths?.cdpLauncherVbs || '';
-    const cmdPath = cachedLauncherSnapshot?.launcherCmdPath || paths?.cdpLauncherCmd || '';
+    const lnkPath = cachedLauncherSnapshot?.shortcutLnkPath || (hostInfo.hasWindowsHost ? paths?.cdpShortcutLnk || '' : '');
+    const vbsPath = cachedLauncherSnapshot?.launcherVbsPath || (hostInfo.hasWindowsHost ? paths?.cdpLauncherVbs || '' : '');
+    const cmdPath = cachedLauncherSnapshot?.launcherCmdPath || (hostInfo.hasWindowsHost ? paths?.cdpLauncherCmd || '' : '');
     return {
-      supported: hostInfo.hasWindowsHost,
+      supported: caps.supportsCdp,
+      platform: caps.platform,
+      osFamily: caps.osFamily,
       isWsl: hostInfo.isWsl,
       transport: activeTransport,
       port,

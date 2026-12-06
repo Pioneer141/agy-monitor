@@ -2260,30 +2260,30 @@
             <img class="boost-detail-img" id="boostDetailImg" alt="" loading="lazy" title="点击切换缩放" />
             <figcaption class="boost-detail-caption" id="boostDetailCaption" hidden></figcaption>
           </figure>
-          <section class="boost-detail-audit" id="boostDetailAudit" aria-label="后台审查与 4 倍额度自检" hidden>
+          <section class="boost-detail-audit" id="boostDetailAudit" aria-label="后台外审消耗实时监测" hidden>
             <div class="boost-audit-head">
               <div class="boost-audit-head-left">
-                <span class="boost-audit-title">实时审查与 4× 风险自检</span>
+                <span class="boost-audit-title">实时外审消耗监测</span>
                 <span class="other-status-pill is-muted" id="boostDetailAuditBadge">检测中</span>
               </div>
               <button class="theme-pill-btn boost-audit-refresh" id="boostDetailAuditRefreshBtn" type="button">刷新</button>
             </div>
             <div class="boost-audit-grid">
               <div class="boost-audit-stat">
-                <span class="boost-audit-label">4× 自定义代理</span>
-                <span class="boost-audit-value" id="boostAudit4xVal">--</span>
-              </div>
-              <div class="boost-audit-stat">
                 <span class="boost-audit-label">Stage 1 白名单直放</span>
                 <span class="boost-audit-value" id="boostAuditS1Val">--</span>
               </div>
               <div class="boost-audit-stat">
-                <span class="boost-audit-label">Stage 2 / 429 限流</span>
+                <span class="boost-audit-label">Stage 2 轻量外审</span>
                 <span class="boost-audit-value" id="boostAuditS2Val">--</span>
               </div>
               <div class="boost-audit-stat">
                 <span class="boost-audit-label">Stage 3 大模型复审</span>
                 <span class="boost-audit-value" id="boostAuditS3Val">--</span>
+              </div>
+              <div class="boost-audit-stat">
+                <span class="boost-audit-label">外审 429 限流</span>
+                <span class="boost-audit-value" id="boostAudit429Val">--</span>
               </div>
             </div>
             <p class="boost-audit-summary" id="boostAuditSummary">正在读取本机只读遥测…</p>
@@ -3071,7 +3071,7 @@
               </label>
               <div class="mem-host-slim-env-row">
                 <button class="mem-threshold-chip" id="memCopyGoEnvBtn" type="button" title="不改 app.asar，直接写入系统用户级 GOMEMLIMIT/GOGC，防封全档可用">零侵入 Go 命令</button>
-                <button class="mem-threshold-chip" id="memCopyGoEnvResetBtn" type="button" title="复制还原 GOMEMLIMIT/GOGC 的 PowerShell 命令">还原</button>
+                <button class="mem-threshold-chip" id="memCopyGoEnvResetBtn" type="button" title="复制还原 GOMEMLIMIT/GOGC 环境变量的命令">还原</button>
               </div>
             </div>
           </section>

@@ -19,13 +19,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const RUNNER_PATH = path.join(__dirname, 'output_slim_runner.mjs');
 
-// Commands prone to >10KB noisy stdout/stderr that benefit from transparent slimming
+// Commands prone to >10KB noisy stdout/stderr that benefit from transparent slimming.
+// Intentionally excludes short operational `npm run <misc>` scripts (e.g. sync/pack/version).
 const NOISY_CMD_RE =
-  /\b(?:npm\s+(?:test|run|install|ci|audit|ls|outdated)|pnpm\s+(?:test|run|install|build|lint)|yarn\s+(?:test|build|install|lint)|npx\s+(?:tsc|eslint|vitest|jest|playwright|vite|webpack|next|turbo)|pytest\b|python(?:3)?\s+-m\s+(?:pytest|unittest)|cargo\s+(?:test|build|check|clippy)|go\s+(?:test|build|vet)|mvn\b|gradle\b|gradlew\b|dotnet\s+(?:test|build)|make\b|cmake\b|tsc\b|eslint\b|vitest\b|jest\b|docker\s+logs\b|kubectl\s+logs\b|git\s+(?:log|diff)\b|rg\b|grep\b|Select-String\b|Get-ChildItem\b.*-Recurse|find\b)\b/i;
+  /\b(?:npm\s+(?:test|install|ci|audit|ls|outdated|run\s+(?:test|build|lint|check|typecheck|e2e|bench|compile|verify|ci|coverage)\b)|pnpm\s+(?:test|install|build|lint|run\s+(?:test|build|lint|check|typecheck|e2e|compile|verify|coverage)\b)|yarn\s+(?:test|build|install|lint|typecheck|e2e|coverage)|npx\s+(?:tsc|eslint|vitest|jest|playwright|vite|webpack|next|turbo)|pytest\b|python(?:3)?\s+-m\s+(?:pytest|unittest)|cargo\s+(?:test|build|check|clippy)|go\s+(?:test|build|vet)|mvn\b|gradle\b|gradlew\b|dotnet\s+(?:test|build)|make\b|cmake\b|tsc\b|eslint\b|vitest\b|jest\b|docker\s+(?:logs|build)\b|kubectl\s+logs\b|git\s+(?:log|diff)\b|rg\b|grep\b|Select-String\b|Get-ChildItem\b.*-Recurse|find\b)\b/i;
 
-// Never wrap interactive, destructive, or already-wrapped commands
+// Never wrap interactive, destructive, bounded-short, or already-wrapped commands
 const SKIP_CMD_RE =
   /(?:output_slim_runner\.mjs|\b(?:vim|nvim|nano|less|more|top|htop|ssh|scp|sftp|su|sudo|passwd|watch|tmux|screen|rm\s+-rf|Remove-Item\s+.*-Recurse|del\s+\/[sqf]|format\b|diskpart\b|git\s+push\s+--force|git\s+reset\s+--hard|git\s+clean\s+-f|shutdown\b|reboot\b)\b)/i;
+
+const SHORT_GIT_BOUNDED_RE =
+  /^\s*git\s+(?:log|diff)\b.*(?:--stat\b|--shortstat\b|--name-only\b|--name-status\b|-n\s*[1-9]\b|--max-count=[1-9]\b)/i;
 
 function resolvePluginDataDirs(payload = {}) {
   const dirs = [];
@@ -81,6 +85,7 @@ export function shouldSlimCommand(commandLine, args = {}) {
   const cmd = String(commandLine || '').trim();
   if (!cmd || cmd.length < 4 || cmd.length > 8000) return false;
   if (SKIP_CMD_RE.test(cmd)) return false;
+  if (SHORT_GIT_BOUNDED_RE.test(cmd)) return false;
   // Skip commands already explicitly piping to head/tail/Select-Object -First/-Last or writing output to file
   if (/\|\s*(?:head|tail|Select-Object\s+-First|Select-Object\s+-Last|Measure-Object)\b/i.test(cmd)) {
     return false;
@@ -132,7 +137,13 @@ export function processOutputSlimHook(payload = {}, { forceEnabled = false, runn
       'utf8',
     );
 
-    const wrapped = `node "${runnerPath}" --spec "${specPath}"`;
+    const posixNode = /^node(\d+)?$/i.test(path.basename(process.execPath || ''))
+      ? `"${process.execPath}"`
+      : 'node';
+    const wrapped =
+      process.platform === 'win32'
+        ? `node "${runnerPath}" --spec "${specPath}"`
+        : `${posixNode} "${runnerPath}" --spec "${specPath}"`;
     return {
       decision: 'allow',
       overwrite: {

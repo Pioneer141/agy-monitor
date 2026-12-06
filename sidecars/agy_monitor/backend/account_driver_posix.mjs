@@ -610,20 +610,85 @@ export function createPosixAccountDriver(
   const roamingDir = resolveAntigravityUserDataDir({ platform, env, home });
   const geminiDir = path.join(home, '.gemini');
   const fallbackTokenPath = path.join(geminiDir, 'jetski-standalone-oauth-token');
+  const cliTokenPath = path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token');
   const workerPath = path.resolve(__dirname, '..', 'accounts', 'switch_worker.mjs');
 
+  const headlessAccountsDir = paths?.accountsDir || (paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'accounts') : '');
+  const headlessKeyPath = headlessAccountsDir ? path.join(headlessAccountsDir, 'posix_headless_master.key') : '';
+  let cachedHeadlessKey = null;
+
+  const useHeadlessEncryptedFile = () =>
+    platform === 'linux' && !keychain.probe().supported && Boolean(headlessKeyPath);
+
+  function getOrCreateHeadlessMasterKey() {
+    if (cachedHeadlessKey && cachedHeadlessKey.length === 32) return cachedHeadlessKey;
+    if (!headlessKeyPath) {
+      throw new Error('无桌面 Linux 加密密钥文件路径未配置');
+    }
+    try {
+      if (fs.existsSync(headlessKeyPath)) {
+        const decoded = Buffer.from(fs.readFileSync(headlessKeyPath, 'utf8').trim(), 'base64');
+        if (decoded.length === 32) {
+          cachedHeadlessKey = decoded;
+          return cachedHeadlessKey;
+        }
+      }
+    } catch {
+      // regenerate below
+    }
+    const vaultFile = paths?.accountsVaultFile || (headlessAccountsDir ? path.join(headlessAccountsDir, 'accounts.vault.dat') : '');
+    if (!fs.existsSync(headlessKeyPath) && vaultFile && fs.existsSync(vaultFile)) {
+      try {
+        if (fs.statSync(vaultFile).size > 0) {
+          throw new Error(
+            '检测到已有桌面密钥环（Linux Secret Service）加密的账号保险库，当前无桌面 SSH 会话无法直接解密；请配置 DBUS_SESSION_BUS_ADDRESS 或回到桌面会话操作',
+          );
+        }
+      } catch (err) {
+        if (err?.message?.includes('Linux Secret Service')) throw err;
+      }
+    }
+    const fresh = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(headlessKeyPath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(headlessKeyPath, `${fresh.toString('base64')}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(headlessKeyPath, 0o600);
+    } catch {
+      // ignore on non-POSIX fs
+    }
+    cachedHeadlessKey = fresh;
+    return cachedHeadlessKey;
+  }
+
+  const effectiveBackend = () => (useHeadlessEncryptedFile() ? 'linux-encrypted-file' : keychain.backend);
+
   return {
-    backend: keychain.backend,
+    get backend() {
+      return effectiveBackend();
+    },
+    getHeadlessKeyPath() {
+      return useHeadlessEncryptedFile() ? headlessKeyPath : '';
+    },
     isSupported() {
-      return keychain.probe().supported;
+      return keychain.probe().supported || useHeadlessEncryptedFile();
     },
     getUnsupportedReason() {
+      if (useHeadlessEncryptedFile()) return '';
       return keychain.probe().reason || '当前系统不支持原生凭据库';
     },
     getRoamingDir() {
       return roamingDir;
     },
     async ensureReady() {
+      if (useHeadlessEncryptedFile()) {
+        return {
+          supported: true,
+          compiled: true,
+          backend: 'linux-encrypted-file',
+          exePath: '',
+          reason: '',
+        };
+      }
       const cap = keychain.probe();
       return {
         supported: cap.supported,
@@ -634,62 +699,83 @@ export function createPosixAccountDriver(
       };
     },
     async readLiveCredential() {
-      const fromKeyring = keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT);
-      if (fromKeyring && fromKeyring.trim()) {
-        const unwrapped = unwrapGoKeyringPayload(fromKeyring);
-        return {
-          found: true,
-          source: keychain.backend,
-          credTarget: `${ACTIVE_KEYRING_SERVICE}:${ACTIVE_KEYRING_ACCOUNT}`,
-          credUserName: ACTIVE_KEYRING_ACCOUNT,
-          credPersist: 2,
-          credJson: unwrapped,
-          roamingDir,
-        };
-      }
-      // Fallback to ~/.gemini/jetski-standalone-oauth-token
-      try {
-        if (fs.existsSync(fallbackTokenPath)) {
-          const raw = (await fsp.readFile(fallbackTokenPath, 'utf8')).trim();
-          if (raw) {
-            return {
-              found: true,
-              source: 'desktop_fallback',
-              credTarget: `${ACTIVE_KEYRING_SERVICE}:${ACTIVE_KEYRING_ACCOUNT}`,
-              credUserName: ACTIVE_KEYRING_ACCOUNT,
-              credPersist: 2,
-              credJson: unwrapGoKeyringPayload(raw),
-              roamingDir,
-            };
-          }
+      if (keychain.probe().supported) {
+        const fromKeyring = keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT);
+        if (fromKeyring && fromKeyring.trim()) {
+          const unwrapped = unwrapGoKeyringPayload(fromKeyring);
+          return {
+            found: true,
+            source: keychain.backend,
+            credTarget: `${ACTIVE_KEYRING_SERVICE}:${ACTIVE_KEYRING_ACCOUNT}`,
+            credUserName: ACTIVE_KEYRING_ACCOUNT,
+            credPersist: 2,
+            credJson: unwrapped,
+            roamingDir,
+          };
         }
-      } catch {
-        // ignore
+      }
+      // Fallback to ~/.gemini/jetski-standalone-oauth-token or ~/.gemini/antigravity-cli/antigravity-oauth-token
+      for (const [candidatePath, sourceTag] of [
+        [fallbackTokenPath, 'desktop_fallback'],
+        [cliTokenPath, 'cli_token_file'],
+      ]) {
+        try {
+          if (fs.existsSync(candidatePath)) {
+            const raw = (await fsp.readFile(candidatePath, 'utf8')).trim();
+            if (raw) {
+              return {
+                found: true,
+                source: sourceTag,
+                credTarget: `${ACTIVE_KEYRING_SERVICE}:${ACTIVE_KEYRING_ACCOUNT}`,
+                credUserName: ACTIVE_KEYRING_ACCOUNT,
+                credPersist: 2,
+                credJson: unwrapGoKeyringPayload(raw),
+                roamingDir,
+              };
+            }
+          }
+        } catch {
+          // ignore
+        }
       }
       return { found: false, roamingDir };
     },
     async writeLiveCredential(credJson) {
       const clean = String(credJson || '').trim();
       if (!clean) throw new Error('目标凭据 JSON 不能为空');
-      const written = keychain.writeSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT, clean, {
-        label: 'Antigravity OAuth Credential',
-      });
-      if (!written.ok) {
-        throw new Error(written.error || '写入系统密钥库失败');
+      if (keychain.probe().supported) {
+        const written = keychain.writeSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT, clean, {
+          label: 'Antigravity OAuth Credential',
+        });
+        if (!written.ok) {
+          throw new Error(written.error || '写入系统密钥库失败');
+        }
+      } else if (!useHeadlessEncryptedFile()) {
+        throw new Error(keychain.probe().reason || '写入系统密钥库失败');
       }
-      await atomicWriteText(fallbackTokenPath, clean);
+      await atomicWriteText(fallbackTokenPath, clean, { mode: 0o600 });
+      try {
+        fs.chmodSync(fallbackTokenPath, 0o600);
+      } catch {
+        // ignore
+      }
       const cliDir = path.join(geminiDir, 'antigravity-cli');
-      if (fs.existsSync(cliDir)) {
-        await atomicWriteText(path.join(cliDir, 'antigravity-oauth-token'), clean);
+      if (fs.existsSync(cliDir) || useHeadlessEncryptedFile()) {
+        await atomicWriteText(cliTokenPath, clean, { mode: 0o600 });
+        try {
+          fs.chmodSync(cliTokenPath, 0o600);
+        } catch {
+          // ignore
+        }
       }
       return { ok: true };
     },
     async protectSecret(plainText) {
-      const key = keychain.getOrCreateVaultMasterKey();
+      const key = useHeadlessEncryptedFile() ? getOrCreateHeadlessMasterKey() : keychain.getOrCreateVaultMasterKey();
       return sealAes256Gcm(plainText, key);
     },
     async unprotectSecret(cipherText) {
-      const key = keychain.getOrCreateVaultMasterKey();
+      const key = useHeadlessEncryptedFile() ? getOrCreateHeadlessMasterKey() : keychain.getOrCreateVaultMasterKey();
       return openAes256Gcm(cipherText, key);
     },
     async detectAntigravityLaunchConfig() {

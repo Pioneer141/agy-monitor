@@ -16,6 +16,7 @@ import {
 } from './composer_styles.mjs';
 import { normalizeAmbientConfig } from './ambient_effects.mjs';
 import { DEFAULT_NOTIFY_CONFIG, normalizeNotifyConfig } from './alert_notifier.mjs';
+import { getPlatformCapabilities } from './platform_caps.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
@@ -260,6 +261,7 @@ function defaultSessionsMeta(nowMs = Date.now()) {
 }
 
 function defaultThemesState() {
+  const caps = getPlatformCapabilities();
   return {
     version: 1,
     activePaletteId: 'default',
@@ -268,11 +270,11 @@ function defaultThemesState() {
     followHostTheme: true,
     syncGlobal: true,
     backdropEnabled: false,
-    hudEnabled: true,
-    hudInjectionMode: 'uia',
+    hudEnabled: !caps.isHeadless,
+    hudInjectionMode: caps.hasWindowsHost ? 'uia' : caps.isHeadless ? 'sidecar' : 'cdp',
     hudAutoReinject: false,
-    zeroUiaMode: false,
-    hostThemeMode: 'backdrop',
+    zeroUiaMode: !caps.hasWindowsHost,
+    hostThemeMode: caps.hasWindowsHost ? 'backdrop' : caps.isHeadless ? 'sidecar' : 'cdp',
     cdpPort: 9229,
     hostBlendPct: 25,
     activeWallpaperId: null,

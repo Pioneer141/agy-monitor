@@ -705,7 +705,7 @@ export function createAccountsHub({
     }
     if (vaultBadgeEl && vaultTextEl) {
       vaultBadgeEl.classList.toggle("is-unsupported", !state.supported);
-      vaultTextEl.textContent = state.supported ? "本地加密" : "仅支持 Windows";
+      vaultTextEl.textContent = state.supported ? "本地加密" : "凭据库未就绪";
     }
     if (rollbackBtn) {
       rollbackBtn.hidden = !(state.supported && state.backupCount > 0);

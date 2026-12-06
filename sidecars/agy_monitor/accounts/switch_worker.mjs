@@ -223,8 +223,19 @@ function listPosixHostPids({ platform, targetExe, excludePids = new Set(), runSp
     const pid = Number(m[1]);
     const cmd = m[2].trim();
     if (!Number.isInteger(pid) || pid <= 0 || excludePids.has(pid)) continue;
-    if (cmd.includes('switch_worker.mjs')) continue;
-    const matched = matchPrefixes.some((p) => p && cmd.startsWith(p));
+    if (cmd.includes('switch_worker.mjs') || cmd.includes('agy_monitor')) continue;
+    let matched = matchPrefixes.some((p) => p && cmd.startsWith(p));
+    if (!matched && platform === 'linux') {
+      const firstToken = cmd.split(/\s+/)[0] || '';
+      const base = path.basename(firstToken).toLowerCase();
+      if (
+        base === 'antigravity' ||
+        base.startsWith('language_server_linux') ||
+        /\/tmp\/\.mount_[^/\s]*antigravity/i.test(firstToken)
+      ) {
+        matched = true;
+      }
+    }
     if (matched) pids.push(pid);
   }
   return pids;
@@ -334,16 +345,30 @@ function restoreFileTextSafe(filePath, snap) {
   atomicWriteUtf8Sync(filePath, snap.text || '');
 }
 
+function loadHeadlessFileMasterKey(headlessKeyPath) {
+  if (!headlessKeyPath || !fs.existsSync(headlessKeyPath)) {
+    throw new Error('无桌面 Linux 加密主密钥文件缺失，无法解密切号载荷');
+  }
+  const decoded = Buffer.from(fs.readFileSync(headlessKeyPath, 'utf8').trim(), 'base64');
+  if (decoded.length !== 32) {
+    throw new Error('无桌面 Linux 加密主密钥格式无效');
+  }
+  return decoded;
+}
+
 function applyPosixTransaction(tx, { platform, env, home, runSpawn }) {
-  const keychain = createPosixKeychainClient({ platform, env, runSpawn });
-  const key = keychain.getOrCreateVaultMasterKey();
+  const isHeadlessFileMode = tx.driverBackend === 'linux-encrypted-file' && Boolean(tx.headlessKeyPath);
+  const keychain = isHeadlessFileMode ? null : createPosixKeychainClient({ platform, env, runSpawn });
+  const key = isHeadlessFileMode
+    ? loadHeadlessFileMasterKey(tx.headlessKeyPath)
+    : keychain.getOrCreateVaultMasterKey();
   const geminiDir = tx.geminiDir || path.join(home, '.gemini');
   const fallbackPath = path.join(geminiDir, 'jetski-standalone-oauth-token');
   const cliDir = path.join(geminiDir, 'antigravity-cli');
-  const cliPath = fs.existsSync(cliDir) ? path.join(cliDir, 'antigravity-oauth-token') : '';
+  const cliPath = isHeadlessFileMode || fs.existsSync(cliDir) ? path.join(cliDir, 'antigravity-oauth-token') : '';
 
   const captureSnapshot = () => {
-    const rawKeyring = keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT);
+    const rawKeyring = keychain ? keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT) : null;
     const onboarding = readAppStorageOnboarding(tx.roamingDir);
     return {
       keyring: rawKeyring !== null ? { exists: true, value: rawKeyring } : { exists: false, value: '' },
@@ -356,7 +381,7 @@ function applyPosixTransaction(tx, { platform, env, home, runSpawn }) {
 
   const restoreSnapshot = (snap) => {
     if (!snap) return;
-    if (snap.keyring?.exists) {
+    if (keychain && snap.keyring?.exists) {
       keychain.writeSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT, snap.keyring.value, {
         label: 'Antigravity OAuth Credential',
       });
@@ -413,17 +438,19 @@ function applyPosixTransaction(tx, { platform, env, home, runSpawn }) {
       }
     }
 
-    const writeRes = keychain.writeSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT, credJson, {
-      label: 'Antigravity OAuth Credential',
-    });
-    if (!writeRes.ok) {
-      throw new Error(writeRes.error || '写入系统密钥库失败');
-    }
+    if (keychain) {
+      const writeRes = keychain.writeSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT, credJson, {
+        label: 'Antigravity OAuth Credential',
+      });
+      if (!writeRes.ok) {
+        throw new Error(writeRes.error || '写入系统密钥库失败');
+      }
 
-    // Read-back verification
-    const readBack = keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT);
-    if (!readBack || unwrapGoKeyringPayload(readBack).trim() !== credJson) {
-      throw new Error('系统密钥库回读校验不一致');
+      // Read-back verification
+      const readBack = keychain.readSecret(ACTIVE_KEYRING_SERVICE, ACTIVE_KEYRING_ACCOUNT);
+      if (!readBack || unwrapGoKeyringPayload(readBack).trim() !== credJson) {
+        throw new Error('系统密钥库回读校验不一致');
+      }
     }
 
     atomicWriteUtf8Sync(fallbackPath, credJson);
@@ -431,6 +458,12 @@ function applyPosixTransaction(tx, { platform, env, home, runSpawn }) {
     if (cliPath) {
       atomicWriteUtf8Sync(cliPath, credJson);
       tx.cliSessionSynced = true;
+      if (isHeadlessFileMode) {
+        const readBackCli = fs.readFileSync(cliPath, 'utf8').trim();
+        if (readBackCli !== credJson) {
+          throw new Error('无桌面 Linux 凭据文件回读校验不一致');
+        }
+      }
     }
     if (tx.onboardingSync?.email && tx.roamingDir) {
       const obRes = applyAppStorageOnboarding(tx.roamingDir, tx.onboardingSync);
@@ -553,20 +586,25 @@ export async function runSwitchTransaction(txPath, deps = {}) {
 
   await sleep(settleMs);
 
+  const shouldSkipRelaunch = Boolean(
+    tx.skipRelaunch || (tx.driverBackend === 'linux-encrypted-file' && !tx.antigravityExe),
+  );
   let preOnboarding = null;
   try {
-    updateTxStage(txPath, tx, 'closing_host');
-    await closeHostProcesses({
-      platform,
-      targetExe: tx.antigravityExe || '',
-      excludePids,
-      env,
-      runSpawn,
-      gracefulTimeoutMs: deps.gracefulTimeoutMs ?? 8000,
-      forceTimeoutMs: deps.forceTimeoutMs ?? 3500,
-      pollMs: deps.pollMs ?? 200,
-      listHostPidsOverride: deps.listHostPids,
-    });
+    if (!shouldSkipRelaunch || tx.antigravityExe) {
+      updateTxStage(txPath, tx, 'closing_host');
+      await closeHostProcesses({
+        platform,
+        targetExe: tx.antigravityExe || '',
+        excludePids,
+        env,
+        runSpawn,
+        gracefulTimeoutMs: deps.gracefulTimeoutMs ?? 8000,
+        forceTimeoutMs: deps.forceTimeoutMs ?? 3500,
+        pollMs: deps.pollMs ?? 200,
+        listHostPidsOverride: deps.listHostPids,
+      });
+    }
 
     updateTxStage(txPath, tx, 'applying');
     if (tx.roamingDir) {
@@ -643,6 +681,12 @@ export async function runSwitchTransaction(txPath, deps = {}) {
       }
     }
 
+    if (shouldSkipRelaunch) {
+      tx.relaunchedPid = 0;
+      updateTxStage(txPath, tx, 'done', '');
+      return { ok: true, relaunchedPid: 0, skippedRelaunch: true, tx };
+    }
+
     updateTxStage(txPath, tx, 'relaunching');
     const cleanEnv = buildCleanWorkerEnv(env);
     const relaunchedPid = await relaunchTarget({
@@ -683,22 +727,24 @@ export async function runSwitchTransaction(txPath, deps = {}) {
     const errMsg = err?.message || String(err);
     updateTxStage(txPath, tx, 'failed', errMsg);
     // Always bring Antigravity back so user is never left stranded with IDE closed
-    try {
-      const cleanEnv = buildCleanWorkerEnv(env);
-      await relaunchTarget({
-        platform,
-        exePath: tx.antigravityExe || '',
-        launchArgs: tx.launchArgs || '',
-        workDir: tx.workDir || '',
-        cleanEnv,
-        spawnProcess,
-        verifyDelayMs: Math.min(verifyDelayMs, 600),
-        runSpawn,
-        excludePids,
-        skipAliveCheck: Boolean(deps.skipAliveCheck),
-      });
-    } catch {
-      // ignore
+    if (!shouldSkipRelaunch && tx.antigravityExe) {
+      try {
+        const cleanEnv = buildCleanWorkerEnv(env);
+        await relaunchTarget({
+          platform,
+          exePath: tx.antigravityExe || '',
+          launchArgs: tx.launchArgs || '',
+          workDir: tx.workDir || '',
+          cleanEnv,
+          spawnProcess,
+          verifyDelayMs: Math.min(verifyDelayMs, 600),
+          runSpawn,
+          excludePids,
+          skipAliveCheck: Boolean(deps.skipAliveCheck),
+        });
+      } catch {
+        // ignore
+      }
     }
     return { ok: false, error: errMsg, tx };
   }
