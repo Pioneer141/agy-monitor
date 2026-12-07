@@ -108,6 +108,9 @@ export const DICT = Object.freeze({
     // Context Pie Card
     'pie.ariaLabel': '上下文占用情况',
     'pie.title': '上下文占用',
+    'pie.styleToggleAria': '切换上下文占用样式',
+    'pie.styleToggleToPie': '当前：新版圆环（点击切换为旧版饼图）',
+    'pie.styleToggleToRing': '当前：旧版饼图（点击切换为新版圆环）',
     'pie.windowTitle': '切换上下文窗口上限',
     'pie.windowBadge': '{label} 窗口',
     'pie.summaryFormat': '{used} / {cap} ({pct}%)',
@@ -892,6 +895,9 @@ export const DICT = Object.freeze({
     // Context Pie Card
     'pie.ariaLabel': 'Context Usage Overview',
     'pie.title': 'Context Usage',
+    'pie.styleToggleAria': 'Toggle context usage chart style',
+    'pie.styleToggleToPie': 'Current: New Ring (click for Classic Pie)',
+    'pie.styleToggleToRing': 'Current: Classic Pie (click for New Ring)',
     'pie.windowTitle': 'Switch Context Window Cap',
     'pie.windowBadge': '{label} Window',
     'pie.summaryFormat': '{used} / {cap} ({pct}%)',

@@ -294,9 +294,12 @@ function prefixLightSelectors(cssText, lightSelFn) {
     if (!sel) return match;
     if (
       sel.includes('html.light') ||
+      sel.includes('html.vscode-light') ||
       sel.includes('body.light') ||
+      sel.includes('body.vscode-light') ||
       sel.includes('data-theme="light"') ||
       sel.includes('data-agy-theme="light"') ||
+      sel.includes('data-agy-host-tone="light"') ||
       sel.includes('data-agy-composer-tone="light"')
     ) {
       return `${lead}${sel} {`;

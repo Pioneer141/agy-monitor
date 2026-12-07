@@ -1693,3 +1693,51 @@ test('hud_injector: composer popups prevent nested double borders, never leak li
   assert.match(rendererSrc, /isOutsideFlyout/);
   assert.match(rendererSrc, /dedupedPopups/);
 });
+
+test('hud_injector: light-mode host detection avoids composer self-poisoning, lifts light wallpaper veil, and adapts HUD/composer contrast', () => {
+  const swissCss = buildHostComposerStyleCss('swiss', { liteMode: false });
+  assert.match(swissCss, /html\[data-agy-host-tone="light"\]\s+\.surface-composer-card/);
+  assert.match(swissCss, /body\.vscode-light\s+\.surface-composer-card/);
+
+  const glassCss = buildHostComposerStyleCss('glass', { liteMode: false });
+  assert.match(glassCss, /html\[data-agy-host-tone="light"\]\s+\.surface-composer-card:focus-within/);
+
+  const cyberCss = buildHostComposerStyleCss('cyber', { liteMode: false });
+  assert.match(cyberCss, /html\[data-agy-host-tone="light"\]\s+\.surface-composer-card:focus-within/);
+  assert.match(cyberCss, /html\[data-agy-host-tone="light"\]\s+\.agy-composer-footer button\[type="submit"\]/);
+
+  const wpCss = buildHostWallpaperCss(
+    { opacity: 100, dim: 0, hostBlendPct: 25, colors: { canvas: '#14161d', chrome: '#181b24', bubble: '#212533' } },
+    'data:image/png;base64,AA==',
+    { liteMode: false },
+  );
+  assert.match(wpCss, /html\[data-agy-host-tone="light"\]/);
+  const lightVeilMatch = wpCss.match(/html\[data-agy-host-tone="light"\][\s\S]*?--agy-host-veil-bg:\s*rgba\(250,\s*252,\s*255,\s*([\d.]+)\)/);
+  assert.ok(lightVeilMatch, 'light-mode wallpaper block must define a frosted white veil');
+  assert.ok(
+    Number(lightVeilMatch[1]) >= 0.80,
+    `light-mode veil alpha at dim=0, blend=25 should be >= 0.80 for dark text contrast (got ${lightVeilMatch[1]})`,
+  );
+  assert.match(wpCss, /--agy-host-hover-bg:/);
+  assert.match(wpCss, /--agy-host-composer-shadow:/);
+
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.doesNotThrow(() => new Function(rendererSrc), 'light-mode HUD renderer script must compile cleanly');
+  const detectFnMatch = rendererSrc.match(/function detectHostThemeTone\(\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(detectFnMatch, 'renderer must define detectHostThemeTone()');
+  const detectFnCodeOnly = detectFnMatch[0].replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(
+    detectFnCodeOnly,
+    /\.surface-composer-card/,
+    'detectHostThemeTone() must NEVER probe .surface-composer-card (prevents dark composer self-poisoning feedback loop)',
+  );
+  assert.match(rendererSrc, /parseCssColorSample/);
+  assert.match(rendererSrc, /ok\(\?:lch\|lab\)/);
+  assert.match(rendererSrc, /--foreground/);
+  assert.match(rendererSrc, /data-agy-host-tone/);
+  assert.match(rendererSrc, /themeObs\.observe\(document\.body/);
+  assert.match(rendererSrc, /prefers-color-scheme:\s*light/);
+  assert.match(rendererSrc, /:host\(\[data-theme="light"\]\)\s+\.ux-continue-pill/);
+  assert.match(rendererSrc, /function resolveHudAccent\(hex,\s*isLight\)/);
+  assert.match(rendererSrc, /function pickQuotaColor\(pct,\s*isLight\)/);
+});

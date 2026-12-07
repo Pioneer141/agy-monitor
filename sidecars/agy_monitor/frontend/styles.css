@@ -185,6 +185,14 @@ html.is-dragging-theme .preview-wallpaper-bg {
   opacity: var(--wallpaper-dim);
 }
 
+html.is-light-canvas {
+  --wallpaper-scrim-color: color-mix(in srgb, var(--bg-canvas) 92%, rgb(255 255 255));
+}
+
+html.is-light-canvas body.has-wallpaper .workspace-wallpaper-layer::after {
+  opacity: max(0.76, var(--wallpaper-dim, 0));
+}
+
 body.has-wallpaper .workspace-wallpaper-layer {
   opacity: var(--wallpaper-opacity);
 }
@@ -225,8 +233,8 @@ body.host-css-shared {
 
 body.host-css-shared .backdrop-companion-card,
 body.host-css-shared .host-boundary-card {
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 body.host-css-shared .workspace-wallpaper-layer {
@@ -647,6 +655,43 @@ body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .w
   font-weight: 500;
   color: var(--text-primary);
   letter-spacing: 0.01em;
+}
+
+.context-pie-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ctx-style-toggle-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.16s var(--apple-ease), border-color 0.16s var(--apple-ease), color 0.16s var(--apple-ease), transform 0.14s var(--apple-ease);
+}
+
+.ctx-style-toggle-btn:hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-focus);
+  color: var(--text-strong);
+}
+
+.ctx-style-toggle-btn:active {
+  transform: scale(0.92);
+}
+
+.ctx-style-icon {
+  display: block;
 }
 
 .window-selector {
@@ -10893,8 +10938,8 @@ body.host-backdrop-shared .mad-lightbox-img {
 }
 
 body.host-css-shared .other-card {
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .other-card-head {
@@ -12705,8 +12750,7 @@ html.ui-minimal body:not(.has-wallpaper):not(.host-css-shared) .right-pane-canva
   color: var(--m-ink) !important;
 }
 
-html.ui-minimal body.has-wallpaper,
-html.ui-minimal body.host-css-shared {
+html.ui-minimal body.has-wallpaper {
   --m-glass: color-mix(in srgb, var(--apple-obsidian-surface) 30%, transparent);
   --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-obsidian-surface) 36%, transparent) 0%, color-mix(in srgb, var(--apple-obsidian-surface) 26%, transparent) 100%);
   --m-mid: color-mix(in srgb, var(--apple-obsidian-surface) 28%, transparent);
@@ -12717,66 +12761,98 @@ html.ui-minimal body.host-css-shared {
   --m-footer-tint: rgba(0, 0, 0, 0.12);
 }
 
-html.ui-minimal.is-light-canvas body.has-wallpaper,
-html.ui-minimal.is-light-canvas body.host-css-shared {
-  --m-glass: color-mix(in srgb, var(--apple-porcelain-surface) 60%, transparent);
-  --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-porcelain-surface) 68%, transparent) 0%, color-mix(in srgb, var(--apple-porcelain-surface) 56%, transparent) 100%);
-  --m-mid: color-mix(in srgb, var(--apple-porcelain-surface) 56%, transparent);
-  --m-foot: color-mix(in srgb, var(--apple-porcelain-surface) 50%, transparent);
-  --m-surface: color-mix(in srgb, var(--apple-porcelain-surface) 60%, transparent);
-  --m-elevated: color-mix(in srgb, var(--apple-porcelain-elevated) 66%, transparent);
-  --m-control: rgba(0, 0, 0, 0.05);
-  --m-footer-tint: rgba(255, 255, 255, 0.2);
+html.ui-minimal body.host-css-shared {
+  --m-glass: color-mix(in srgb, var(--apple-obsidian-surface) 46%, transparent);
+  --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-obsidian-surface) 52%, transparent) 0%, color-mix(in srgb, var(--apple-obsidian-surface) 42%, transparent) 100%);
+  --m-mid: color-mix(in srgb, var(--apple-obsidian-surface) 42%, transparent);
+  --m-foot: color-mix(in srgb, var(--apple-obsidian-surface) 38%, transparent);
+  --m-surface: color-mix(in srgb, var(--apple-obsidian-surface) 46%, transparent);
+  --m-elevated: color-mix(in srgb, var(--apple-obsidian-elevated) 54%, transparent);
+  --m-control: rgba(255, 255, 255, 0.09);
+  --m-footer-tint: rgba(0, 0, 0, 0.14);
 }
 
-/* 壁纸模式下，外层卡片统一柔和毛玻璃，内嵌子卡改为轻透亮面（绝不二次叠黑块）；无壁纸纯色底关闭 backdrop-filter 以避免 Chromium GPU 合成器条纹/抽搐伪影 */
-html.ui-minimal body.has-wallpaper .runtime-telemetry-row,
-html.ui-minimal body.host-css-shared .runtime-telemetry-row,
-html.ui-minimal body.has-wallpaper .acc-toolbar-card,
-html.ui-minimal body.host-css-shared .acc-toolbar-card,
-html.ui-minimal body.has-wallpaper .acc-summary-card,
-html.ui-minimal body.host-css-shared .acc-summary-card,
-html.ui-minimal body.has-wallpaper .acc-item-card,
-html.ui-minimal body.host-css-shared .acc-item-card,
-html.ui-minimal body.has-wallpaper .boost-toolbar,
-html.ui-minimal body.host-css-shared .boost-toolbar,
-html.ui-minimal body.has-wallpaper .boost-group,
-html.ui-minimal body.host-css-shared .boost-group,
-html.ui-minimal body.has-wallpaper .other-card,
-html.ui-minimal body.host-css-shared .other-card,
-html.ui-minimal body.has-wallpaper .other-about-card,
-html.ui-minimal body.host-css-shared .other-about-card {
+html.ui-minimal.is-light-canvas body.has-wallpaper,
+html.ui-minimal.is-light-canvas body.host-css-shared {
+  --m-glass: color-mix(in srgb, var(--apple-porcelain-surface) 78%, transparent);
+  --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-porcelain-surface) 86%, transparent) 0%, color-mix(in srgb, var(--apple-porcelain-surface) 74%, transparent) 100%);
+  --m-mid: color-mix(in srgb, var(--apple-porcelain-surface) 74%, transparent);
+  --m-foot: color-mix(in srgb, var(--apple-porcelain-surface) 68%, transparent);
+  --m-surface: color-mix(in srgb, var(--apple-porcelain-surface) 78%, transparent);
+  --m-elevated: color-mix(in srgb, var(--apple-porcelain-elevated) 86%, transparent);
+  --m-control: rgba(0, 0, 0, 0.055);
+  --m-footer-tint: rgba(255, 255, 255, 0.28);
+}
+
+/* 深色本地壁纸模式下外层卡片保留柔和毛玻璃；无壁纸纯色底、浅色画布(.is-light-canvas)及跨 iframe 宿主共享壁纸(.host-css-shared)关闭大卡片 backdrop-filter，彻底杜绝 Windows Chromium ANGLE/D3D11 1024px 分块亮线与抽搐伪影（PR #14 完整根治） */
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .runtime-telemetry-row,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .acc-toolbar-card,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .acc-summary-card,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .acc-item-card,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .boost-toolbar,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .boost-group,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .other-card,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .other-about-card {
   backdrop-filter: blur(20px) saturate(128%);
   -webkit-backdrop-filter: blur(20px) saturate(128%);
 }
 
-html.ui-minimal body.has-wallpaper .subnav-tabs-group,
-html.ui-minimal body.host-css-shared .subnav-tabs-group {
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .subnav-tabs-group {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
 }
 
-html.ui-minimal body.has-wallpaper #panelGeneral .dashboard-top-grid,
-html.ui-minimal body.host-css-shared #panelGeneral .dashboard-top-grid,
-html.ui-minimal body.has-wallpaper #panelGeneral .sessions-section-wrap,
-html.ui-minimal body.host-css-shared #panelGeneral .sessions-section-wrap {
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelGeneral .dashboard-top-grid,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelGeneral .sessions-section-wrap {
   isolation: isolate;
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
 }
 
-html.ui-minimal body.has-wallpaper #panelMastery .mastery-cli-section,
-html.ui-minimal body.host-css-shared #panelMastery .mastery-cli-section,
-html.ui-minimal body.has-wallpaper #panelMastery .mastery-summary-model-row,
-html.ui-minimal body.host-css-shared #panelMastery .mastery-summary-model-row,
-html.ui-minimal body.has-wallpaper #panelMastery .mastery-overview-bar,
-html.ui-minimal body.host-css-shared #panelMastery .mastery-overview-bar,
-html.ui-minimal body.has-wallpaper #panelMastery .mastery-graph-section,
-html.ui-minimal body.host-css-shared #panelMastery .mastery-graph-section,
-html.ui-minimal body.has-wallpaper #panelTheme .theme-section,
-html.ui-minimal body.host-css-shared #panelTheme .theme-section {
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelMastery .mastery-cli-section,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelMastery .mastery-summary-model-row,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelMastery .mastery-overview-bar,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelMastery .mastery-graph-section,
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper #panelTheme .theme-section {
+  isolation: isolate;
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
+}
+
+html.ui-minimal.is-light-canvas body.has-wallpaper .runtime-telemetry-row,
+html.ui-minimal.is-light-canvas body.has-wallpaper .acc-toolbar-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper .acc-summary-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper .acc-item-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper .boost-toolbar,
+html.ui-minimal.is-light-canvas body.has-wallpaper .boost-group,
+html.ui-minimal.is-light-canvas body.has-wallpaper .other-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper .other-about-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper .subnav-tabs-group,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelGeneral .dashboard-top-grid,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelGeneral .sessions-section-wrap,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelMastery .mastery-cli-section,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelMastery .mastery-summary-model-row,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelMastery .mastery-overview-bar,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelMastery .mastery-graph-section,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelTheme .theme-section,
+html.ui-minimal body.host-css-shared .runtime-telemetry-row,
+html.ui-minimal body.host-css-shared .acc-toolbar-card,
+html.ui-minimal body.host-css-shared .acc-summary-card,
+html.ui-minimal body.host-css-shared .acc-item-card,
+html.ui-minimal body.host-css-shared .boost-toolbar,
+html.ui-minimal body.host-css-shared .boost-group,
+html.ui-minimal body.host-css-shared .other-card,
+html.ui-minimal body.host-css-shared .other-about-card,
+html.ui-minimal body.host-css-shared .subnav-tabs-group,
+html.ui-minimal body.host-css-shared #panelGeneral .dashboard-top-grid,
+html.ui-minimal body.host-css-shared #panelGeneral .sessions-section-wrap,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-cli-section,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-summary-model-row,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-overview-bar,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-graph-section,
+html.ui-minimal body.host-css-shared #panelTheme .theme-section {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html.ui-minimal body.has-wallpaper #panelTheme .backdrop-companion-card,
@@ -13076,6 +13152,18 @@ html.ui-minimal #panelGeneral .card-title-text {
   letter-spacing: 0.01em;
 }
 
+html.ui-minimal #panelGeneral .ctx-style-toggle-btn {
+  background: var(--m-track);
+  border: 1px solid var(--m-edge);
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .ctx-style-toggle-btn:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  color: var(--m-ink);
+}
+
 /* 上下文窗口 256k / 512k / 1M 行内分段胶囊（替代下拉按钮） */
 html.ui-minimal #panelGeneral #windowBadgeBtn,
 html.ui-minimal #panelGeneral #windowDropdown {
@@ -13144,9 +13232,9 @@ html.ui-minimal #panelGeneral .context-pie-svg {
   height: 124px;
 }
 
-html.ui-minimal #panelGeneral .pie-slice,
-html.ui-minimal #panelGeneral .pie-tooltip,
-html.ui-minimal #panelGeneral #contextSummaryLine {
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) .pie-slice,
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) .pie-tooltip,
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) #contextSummaryLine {
   display: none !important;
 }
 
@@ -13230,9 +13318,9 @@ html.ui-minimal #panelGeneral #pieLegend .legend-item.is-hovered {
   background: var(--m-hover);
 }
 
-html.ui-minimal #panelGeneral #pieLegend .legend-item[data-slice-id="remaining"],
-html.ui-minimal #panelGeneral #pieLegend .legend-swatch,
-html.ui-minimal #panelGeneral #pieLegend .legend-label {
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) #pieLegend .legend-item[data-slice-id="remaining"],
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) #pieLegend .legend-swatch,
+html.ui-minimal #panelGeneral .context-pie-card:not([data-pie-style="pie"]) #pieLegend .legend-label {
   display: none !important;
 }
 
@@ -13268,6 +13356,227 @@ html.ui-minimal #panelGeneral .ctx-remaining-val {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--m-sub);
+}
+
+/* 上下文占用模块独立切换：极简新版下切换为旧版彩色饼图 */
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-ring-stage {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage {
+  flex: 1 1 0;
+  width: 100%;
+  height: auto;
+  min-height: 76px;
+  transform: none;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage:hover {
+  transform: none;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-pie-svg {
+  width: auto;
+  height: 100%;
+  max-height: 128px;
+  min-height: 74px;
+  aspect-ratio: 1 / 1;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-ring-group,
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-center-readout {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-slice {
+  stroke: var(--m-inv);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-tooltip {
+  background: var(--m-sheet);
+  border-color: var(--m-edge-hero);
+  box-shadow: var(--m-shadow-sheet);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-tooltip-title,
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-tooltip-pct {
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-tooltip-num {
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #contextSummaryLine {
+  margin: 2px 0 3px;
+  font-size: 11.5px;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #contextSummaryLine.is-over-limit {
+  color: var(--accent-amber);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 8px;
+  max-width: 320px;
+  margin: 0 auto;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend .legend-item {
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend .legend-item:hover,
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend .legend-item.is-hovered {
+  background: var(--m-hover);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend .legend-short-label,
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] #pieLegend .legend-value {
+  display: none;
+}
+
+html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .ctx-remaining-foot {
+  margin-top: 4px;
+  padding-top: 6px;
+}
+
+/* 上下文占用模块独立切换：经典旧版下切换为新版圆环 */
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .context-ring-stage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-stage {
+  flex: 0 0 auto;
+  width: 124px;
+  height: 124px;
+  min-height: 124px;
+  margin: 0;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .context-pie-svg {
+  width: 124px;
+  height: 124px;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-slice,
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-tooltip,
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #contextSummaryLine {
+  display: none !important;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-ring-group {
+  display: block;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-ring-track {
+  stroke: var(--border-subtle);
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-ring-arc {
+  stroke: var(--text-strong);
+  transition: stroke-dashoffset 0.55s var(--apple-ease);
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-center-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  inset: 0;
+  text-align: center;
+  pointer-events: none;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-center-pct {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-center-pct.is-hover-val {
+  font-size: 24px;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .pie-center-cap {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: none;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-item {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-item[data-slice-id="remaining"],
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-swatch,
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-label {
+  display: none !important;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-short-label {
+  display: inline;
+  color: var(--text-secondary);
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-item:hover .legend-short-label {
+  color: var(--text-strong);
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] #pieLegend .legend-value {
+  display: inline;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-classic #panelGeneral .context-pie-card[data-pie-style="ring"] .ctx-remaining-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* 右列：模型 Token 用量（纯白极简柱 + 折叠明细） */
@@ -15211,6 +15520,17 @@ html.ui-minimal .tp-modal {
     height: 136px;
   }
 
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage {
+    width: 100%;
+    height: auto;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-pie-svg {
+    width: auto;
+    height: 100%;
+    max-height: 136px;
+  }
+
   html.ui-minimal #panelAccounts .acc-list[data-acc-view="card"] {
     grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)) !important;
   }
@@ -15221,6 +15541,17 @@ html.ui-minimal .tp-modal {
   html.ui-minimal #panelGeneral .context-pie-svg {
     width: 112px;
     height: 112px;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage {
+    width: 100%;
+    height: auto;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-pie-svg {
+    width: auto;
+    height: 100%;
+    max-height: 116px;
   }
 
   html.ui-minimal #panelGeneral .pie-center-pct {
@@ -15377,6 +15708,19 @@ html.ui-minimal .tp-modal {
   html.ui-minimal #panelGeneral .context-pie-svg {
     width: 108px;
     height: 108px;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage {
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    min-height: 112px;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-pie-svg {
+    width: 112px;
+    height: 112px;
+    max-height: 112px;
   }
 
   html.ui-minimal #panelGeneral .pie-center-pct {
@@ -15568,6 +15912,16 @@ html.ui-minimal .tp-modal {
   html.ui-minimal #panelGeneral .context-pie-svg {
     width: 96px;
     height: 96px;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .pie-stage {
+    min-height: 98px;
+  }
+
+  html.ui-minimal #panelGeneral .context-pie-card[data-pie-style="pie"] .context-pie-svg {
+    width: 96px;
+    height: 96px;
+    max-height: 96px;
   }
 
   html.ui-minimal #panelGeneral .pie-center-pct {
@@ -16917,6 +17271,21 @@ html.ui-minimal .ambient-scope-check:has(input:checked) {
 .burn-alert-banner.is-critical {
   border-color: color-mix(in srgb, var(--accent-danger) 55%, transparent);
   background: var(--accent-danger-bg);
+}
+
+html.is-light-canvas .burn-alert-banner {
+  background: color-mix(in srgb, var(--accent-amber) 14%, rgba(255, 255, 255, 0.90));
+  border-color: color-mix(in srgb, var(--accent-amber) 48%, rgba(15, 23, 42, 0.14));
+}
+
+html.is-light-canvas .burn-alert-banner.is-critical {
+  background: color-mix(in srgb, var(--accent-danger) 12%, rgba(255, 255, 255, 0.92));
+  border-color: color-mix(in srgb, var(--accent-danger) 52%, rgba(15, 23, 42, 0.14));
+}
+
+html.is-light-canvas .burn-alert-btn.is-primary {
+  color: color-mix(in srgb, var(--accent-amber) 58%, var(--text-primary));
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .burn-alert-dot {

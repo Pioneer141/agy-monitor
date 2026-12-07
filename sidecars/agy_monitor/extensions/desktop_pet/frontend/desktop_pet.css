@@ -1088,11 +1088,16 @@ html.ui-minimal .monitor-pet-panel .theme-section {
   box-shadow: var(--m-shadow-card, none);
 }
 
-html.ui-minimal body.has-wallpaper .monitor-pet-panel .theme-section,
-html.ui-minimal body.host-css-shared .monitor-pet-panel .theme-section {
+html.ui-minimal:not(.is-light-canvas) body.has-wallpaper .monitor-pet-panel .theme-section {
   isolation: isolate;
   backdrop-filter: blur(20px) saturate(128%);
   -webkit-backdrop-filter: blur(20px) saturate(128%);
+}
+
+html.ui-minimal.is-light-canvas body.has-wallpaper .monitor-pet-panel .theme-section,
+html.ui-minimal body.host-css-shared .monitor-pet-panel .theme-section {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html.ui-minimal .pet-quick-btn {

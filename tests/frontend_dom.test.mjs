@@ -2148,7 +2148,7 @@ test('Other tab uninstall button opens confirmation modal and only calls /api/pl
   assert.equal(toasts.at(-1)?.type, 'success');
 });
 
-test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent solid-canvas Chromium compositor seam lines', () => {
+test('minimal UI scopes panel backdrop-filter to dark local wallpaper only, preventing Chromium compositor seam lines in solid, light-canvas, and host-shared modes', () => {
   const css = fs.readFileSync(STYLES_CSS_PATH, 'utf8');
 
   const baseSelectors = [
@@ -2170,18 +2170,24 @@ test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent soli
 
   assert.match(
     css,
-    /html\.ui-minimal\s+body\.has-wallpaper\s+#panelGeneral\s+\.dashboard-top-grid[\s\S]*?backdrop-filter:\s*blur\(24px\)/,
+    /html\.ui-minimal:not\(\.is-light-canvas\)\s+body\.has-wallpaper\s+#panelGeneral\s+\.dashboard-top-grid[\s\S]*?backdrop-filter:\s*blur\(24px\)/,
   );
   assert.match(
     css,
-    /html\.ui-minimal\s+body\.host-css-shared\s+#panelGeneral\s+\.sessions-section-wrap[\s\S]*?backdrop-filter:\s*blur\(24px\)/,
+    /html\.ui-minimal:not\(\.is-light-canvas\)\s+body\.has-wallpaper\s+\.subnav-tabs-group[\s\S]*?backdrop-filter:\s*blur\(20px\)/,
   );
   assert.match(
     css,
-    /html\.ui-minimal\s+body\.has-wallpaper\s+\.subnav-tabs-group[\s\S]*?backdrop-filter:\s*blur\(20px\)/,
+    /html\.ui-minimal\.is-light-canvas\s+body\.has-wallpaper\s+#panelTheme\s+\.theme-section[\s\S]*?html\.ui-minimal\s+body\.host-css-shared\s+#panelTheme\s+\.theme-section\s*\{[\s\S]*?backdrop-filter:\s*none;/,
+    'light-canvas and host-css-shared panel cards must disable backdrop-filter to prevent PR #14 D3D11 tile seam regression',
+  );
+  assert.match(
+    css,
+    /html\.is-light-canvas\s+body\.has-wallpaper\s+\.workspace-wallpaper-layer::after\s*\{[\s\S]*?opacity:\s*max\(0\.76,\s*var\(--wallpaper-dim,\s*0\)\)/,
+    'light-canvas local wallpaper must keep a frosted white veil floor for dark text legibility',
   );
 
-  // Desktop Pet extension panel follows the same solid-canvas zero-backdrop-filter rule
+  // Desktop Pet extension panel follows the same zero-seam rule
   const petCssPath = path.resolve(path.dirname(STYLES_CSS_PATH), '..', 'extensions', 'desktop_pet', 'frontend', 'desktop_pet.css');
   if (fs.existsSync(petCssPath)) {
     const petCss = fs.readFileSync(petCssPath, 'utf8');
@@ -2190,7 +2196,11 @@ test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent soli
     assert.doesNotMatch(petBaseMatch[1], /backdrop-filter\s*:/);
     assert.match(
       petCss,
-      /html\.ui-minimal\s+body\.has-wallpaper\s+\.monitor-pet-panel\s+\.theme-section[\s\S]*?backdrop-filter:\s*blur\(/,
+      /html\.ui-minimal:not\(\.is-light-canvas\)\s+body\.has-wallpaper\s+\.monitor-pet-panel\s+\.theme-section[\s\S]*?backdrop-filter:\s*blur\(/,
+    );
+    assert.match(
+      petCss,
+      /html\.ui-minimal\.is-light-canvas\s+body\.has-wallpaper\s+\.monitor-pet-panel\s+\.theme-section[\s\S]*?html\.ui-minimal\s+body\.host-css-shared\s+\.monitor-pet-panel\s+\.theme-section\s*\{[\s\S]*?backdrop-filter:\s*none;/,
     );
   }
 });
@@ -2723,4 +2733,110 @@ test('createTokenUsage renders Option B per-model safety-* rows without pollutin
   const flRows = [...auditItems[1].querySelectorAll('.model-detail-row')];
   assert.match(flRows[0].textContent, /4 次 · 升级 1/);
   assert.match(flRows[2].textContent, /异常 1/);
+});
+
+test('contextPie: header style toggle switches between new ring and classic pie with persistence', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const css = fs.readFileSync(STYLES_CSS_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  document.documentElement.classList.add('ui-minimal');
+  document.documentElement.setAttribute('data-ui-style', 'minimal');
+
+  const store = new Map();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  globalThis.document = document;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(String(k), String(v)),
+      removeItem: (k) => store.delete(String(k)),
+    },
+  };
+  globalThis.requestAnimationFrame = undefined;
+  globalThis.cancelAnimationFrame = undefined;
+
+  try {
+    // 1. Static markup & CSS contracts
+    const titleGroup = document.querySelector('#contextPieCard .card-header .context-pie-title-group');
+    assert.ok(titleGroup, 'contextPieCard header must wrap title and toggle button in .context-pie-title-group');
+    const toggleBtn = document.getElementById('ctxStyleToggleBtn');
+    const card = document.getElementById('contextPieCard');
+    assert.ok(toggleBtn, 'must render #ctxStyleToggleBtn');
+    assert.ok(card, 'must render #contextPieCard');
+    assert.match(
+      css,
+      /html\.ui-minimal #panelGeneral \.context-pie-card:not\(\[data-pie-style="pie"\]\) \.pie-slice/,
+      'minimal pie-hiding rule must not block [data-pie-style="pie"]',
+    );
+    assert.match(
+      css,
+      /html\.ui-minimal #panelGeneral \.context-pie-card\[data-pie-style="pie"\] \.pie-ring-group/,
+      'minimal pie override must hide monochrome ring group',
+    );
+    assert.match(
+      css,
+      /html\.ui-classic #panelGeneral \.context-pie-card\[data-pie-style="ring"\] \.pie-ring-group/,
+      'classic UI must also support switching context card to new ring style',
+    );
+
+    // 2. Runtime toggle & persistence
+    const { createContextPie } = await import(
+      `${pathToFileURL(path.join(FRONTEND_DIR, 'components', 'context_pie.js')).href}?pieToggle=${Date.now()}`
+    );
+    const pie = createContextPie({});
+    pie.update({
+      windowCap: 512000,
+      totalUsed: 90000,
+      segments: { systemBase: 13000, rulesAddon: 500, userHistory: 1500, toolsAndOutputs: 75000 },
+    });
+
+    assert.equal(card.getAttribute('data-pie-style'), 'ring');
+    assert.equal(pie.getPieStyle(), 'ring');
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(toggleBtn.querySelector('.ctx-style-icon.is-ring').hidden, false);
+    assert.equal(toggleBtn.querySelector('.ctx-style-icon.is-pie').hidden, true);
+
+    // Without manual override, syncUiStyle follows global ui-classic <-> ui-minimal
+    document.documentElement.classList.remove('ui-minimal');
+    document.documentElement.classList.add('ui-classic');
+    document.documentElement.setAttribute('data-ui-style', 'classic');
+    pie.syncUiStyle();
+    assert.equal(card.getAttribute('data-pie-style'), 'pie');
+
+    document.documentElement.classList.remove('ui-classic');
+    document.documentElement.classList.add('ui-minimal');
+    document.documentElement.setAttribute('data-ui-style', 'minimal');
+    pie.syncUiStyle();
+    assert.equal(card.getAttribute('data-pie-style'), 'ring');
+
+    // Click toggles to classic pie and persists in localStorage
+    toggleBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(card.getAttribute('data-pie-style'), 'pie');
+    assert.equal(pie.getPieStyle(), 'pie');
+    assert.equal(store.get('agy_context_pie_style'), 'pie');
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(toggleBtn.querySelector('.ctx-style-icon.is-ring').hidden, true);
+    assert.equal(toggleBtn.querySelector('.ctx-style-icon.is-pie').hidden, false);
+
+    // Manual override stays pinned even when global ui-style sync runs
+    pie.syncUiStyle();
+    assert.equal(card.getAttribute('data-pie-style'), 'pie');
+
+    // Second click switches back to new ring and persists
+    toggleBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(card.getAttribute('data-pie-style'), 'ring');
+    assert.equal(store.get('agy_context_pie_style'), 'ring');
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+
+    pie.destroy();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
 });

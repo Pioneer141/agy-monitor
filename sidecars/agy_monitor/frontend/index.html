@@ -153,9 +153,30 @@
         <div class="monitor-tab-panel" id="panelGeneral" data-subnav-panel="general">
           <div class="dashboard-top-grid">
             <!-- 顶部左侧：上下文占用饼图 -->
-            <section class="metric-card context-pie-card" aria-label="上下文占用情况" data-i18n-aria="pie.ariaLabel">
+            <section class="metric-card context-pie-card" id="contextPieCard" aria-label="上下文占用情况" data-i18n-aria="pie.ariaLabel">
               <div class="card-header">
-                <h2 class="card-title" data-i18n="pie.title">上下文占用</h2>
+                <div class="context-pie-title-group">
+                  <h2 class="card-title" data-i18n="pie.title">上下文占用</h2>
+                  <button
+                    class="ctx-style-toggle-btn"
+                    id="ctxStyleToggleBtn"
+                    type="button"
+                    data-pie-style="ring"
+                    aria-pressed="false"
+                    aria-label="切换上下文占用样式"
+                    data-i18n-aria="pie.styleToggleAria"
+                    title="当前：新版圆环（点击切换为旧版饼图）"
+                  >
+                    <svg class="ctx-style-icon is-ring" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5" opacity="0.34"/>
+                      <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                    </svg>
+                    <svg class="ctx-style-icon is-pie" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" hidden>
+                      <path d="M8 2.2A5.8 5.8 0 1 0 13.8 8H8V2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+                      <path d="M9.6 2.35A5.4 5.4 0 0 1 13.65 6.4H9.6V2.35Z" fill="currentColor"/>
+                    </svg>
+                  </button>
+                </div>
                 <div class="window-selector" id="windowSelector">
                   <div class="window-seg-group" id="windowSegGroup" role="tablist" aria-label="选择上下文窗口大小">
                     <button class="window-seg-btn" type="button" role="tab" data-window="256k" data-cap="256000" aria-selected="false">256k</button>

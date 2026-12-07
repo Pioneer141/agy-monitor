@@ -1075,6 +1075,7 @@ export function mountMonitorApp() {
       }
     },
     onUiStyleChange: () => {
+      components.contextPie?.syncUiStyle?.();
       if (state.snapshot?.tokenUsage) {
         components.tokenUsage?.update?.(state.snapshot.tokenUsage);
       }

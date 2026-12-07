@@ -17,6 +17,8 @@ function formatShortTokens(val) {
   return String(n);
 }
 
+const PIE_STYLE_STORAGE_KEY = "agy_context_pie_style";
+
 const WINDOW_CAPS = [
   { key: "256k", cap: 256000 },
   { key: "512k", cap: 512000 },
@@ -100,6 +102,8 @@ function buildSectorPath(startAngle, endAngle) {
  * Mounts the context pie component onto the #panelGeneral DOM nodes.
  */
 export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {}) {
+  const cardEl = document.getElementById("contextPieCard") || document.querySelector?.(".context-pie-card") || null;
+  const styleToggleBtn = document.getElementById("ctxStyleToggleBtn");
   const svg = document.getElementById("contextPieSvg");
   const legend = document.getElementById("pieLegend");
   const stage = document.getElementById("pieStage");
@@ -125,6 +129,16 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
 
   let translator = t;
   let hotspotsOpen = false;
+  let explicitPieStyle = null;
+  try {
+    const savedPieStyle = typeof window !== "undefined" ? window.localStorage?.getItem?.(PIE_STYLE_STORAGE_KEY) : "";
+    if (savedPieStyle === "pie" || savedPieStyle === "ring") {
+      explicitPieStyle = savedPieStyle;
+    }
+  } catch {
+    explicitPieStyle = null;
+  }
+  let pieStyle = "ring";
   let activeCap = 512000;
   let configuredRulesTokens = null;
   let latestPie = {
@@ -156,6 +170,48 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
   const cleanups = [];
 
   const tr = (key, fallback, vars) => translate(translator, key, fallback, vars);
+
+  function resolveDefaultPieStyle() {
+    const rootEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (rootEl?.classList?.contains?.("ui-classic") || rootEl?.getAttribute?.("data-ui-style") === "classic") {
+      return "pie";
+    }
+    return "ring";
+  }
+
+  function syncStyleToggleButton(mode) {
+    if (!styleToggleBtn) return;
+    styleToggleBtn.setAttribute("data-pie-style", mode);
+    styleToggleBtn.setAttribute("aria-pressed", String(mode === "pie"));
+    const tip =
+      mode === "pie"
+        ? tr("pie.styleToggleToRing", "当前：旧版饼图（点击切换为新版圆环）")
+        : tr("pie.styleToggleToPie", "当前：新版圆环（点击切换为旧版饼图）");
+    styleToggleBtn.title = tip;
+    styleToggleBtn.setAttribute("aria-label", tip);
+    styleToggleBtn.querySelectorAll?.(".ctx-style-icon")?.forEach((iconEl) => {
+      iconEl.hidden = !iconEl.classList.contains(`is-${mode}`);
+    });
+  }
+
+  function applyPieStyle(nextStyle, { persist = false } = {}) {
+    const mode = nextStyle === "pie" ? "pie" : "ring";
+    pieStyle = mode;
+    if (cardEl) {
+      cardEl.setAttribute("data-pie-style", mode);
+      cardEl.classList?.toggle?.("is-style-pie", mode === "pie");
+      cardEl.classList?.toggle?.("is-style-ring", mode === "ring");
+    }
+    syncStyleToggleButton(mode);
+    if (persist) {
+      explicitPieStyle = mode;
+      try {
+        window?.localStorage?.setItem?.(PIE_STYLE_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }
 
   function getSegmentLabel(id, value, forTooltip = false) {
     const formatted = Math.max(0, Math.round(value)).toLocaleString("en-US");
@@ -735,8 +791,21 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     cleanups.push(() => hotspotsCompactBtn.removeEventListener("click", onCopyCompact));
   }
 
+  if (styleToggleBtn) {
+    const onTogglePieStyle = (e) => {
+      e.stopPropagation();
+      clearSliceHover();
+      const nextMode = pieStyle === "pie" ? "ring" : "pie";
+      applyPieStyle(nextMode, { persist: true });
+      animatePieRefresh();
+    };
+    styleToggleBtn.addEventListener("click", onTogglePieStyle);
+    cleanups.push(() => styleToggleBtn.removeEventListener("click", onTogglePieStyle));
+  }
+
   initDom();
   initWindowDropdown();
+  applyPieStyle(explicitPieStyle || resolveDefaultPieStyle(), { persist: false });
 
   return {
     update(contextPie, windowCap, options) {
@@ -773,12 +842,21 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     setTranslator(nextT) {
       translator = nextT;
       syncWindowBadge(activeCap);
+      syncStyleToggleButton(pieStyle);
       const built = buildSlices(latestPie, activeCap);
       slices = built.list;
       updateSummaryAndLegend(built.cap, built.totalUsed);
       if (hoveredSliceId) {
         showSliceHover(hoveredSliceId);
       }
+    },
+    syncUiStyle() {
+      if (!explicitPieStyle) {
+        applyPieStyle(resolveDefaultPieStyle(), { persist: false });
+      }
+    },
+    getPieStyle() {
+      return pieStyle;
     },
     destroy() {
       if (animFrameId !== null) {

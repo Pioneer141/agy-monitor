@@ -210,7 +210,7 @@ test('embedded ambient engine & HUD renderer/main hook scripts are zero-rAF, zer
   assert.match(mainHookSrc, /ambientEffect/);
   assert.match(mainHookSrc, /ambientScopeHostWindow/);
   assert.match(mainHookSrc, /lastValidThemes/);
-  assert.equal(NATIVE_HUD_VERSION, '2.6.2');
+  assert.equal(NATIVE_HUD_VERSION, '2.6.3');
 });
 
 test('storage persists ambient scopes and CDP mount payload forwards them', async (t) => {
