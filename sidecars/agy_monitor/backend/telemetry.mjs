@@ -2518,6 +2518,98 @@ export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
   }
 }
 
+/**
+ * Query local step_ledger work totals (costUsd, weightedTokens, tokens, calls)
+ * for multiple named tracking specs `{ key, sinceMs, pendingSinceMs, reconcileSinceMs, includePools }`
+ * in a single read-only SQLite pass. Used by the shared family-quota attribution tracker.
+ */
+export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date.now()) {
+  const result = {};
+  const normalizedSpecs = [];
+  let minSinceMs = Infinity;
+  const posMs = (v, fb) => (v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fb);
+
+  for (const spec of Array.isArray(specs) ? specs : []) {
+    if (!spec || typeof spec.key !== 'string' || !spec.key) continue;
+    const sinceMs = posMs(spec.sinceMs, nowMs);
+    const pendingSinceMs = posMs(spec.pendingSinceMs, sinceMs);
+    const reconcileSinceMs = posMs(spec.reconcileSinceMs, 0);
+    const poolSet = new Set(Array.isArray(spec.includePools) ? spec.includePools : []);
+    const bucket = {
+      dbOk: true, costUsd: 0, weightedTokens: 0, tokens: 0, calls: 0, latestStepAtMs: 0,
+      pendingCostUsd: 0, pendingWeightedTokens: 0, pendingTokens: 0, pendingCalls: 0,
+      latestPendingStepAtMs: 0, pendingStepIds: [], pendingSteps: [], reconcileSteps: [], byPool: {},
+    };
+    for (const p of poolSet) bucket.byPool[p] = { costUsd: 0, weightedTokens: 0, tokens: 0, calls: 0 };
+    result[spec.key] = bucket;
+    const specMin = reconcileSinceMs > 0 ? Math.min(sinceMs, pendingSinceMs, reconcileSinceMs) : Math.min(sinceMs, pendingSinceMs);
+    if (poolSet.size > 0 && specMin <= nowMs) {
+      normalizedSpecs.push({ key: spec.key, sinceMs, pendingSinceMs, reconcileSinceMs, poolSet, bucket });
+      if (specMin < minSinceMs) minSinceMs = specMin;
+    }
+  }
+  if (!normalizedSpecs.length || !Number.isFinite(minSinceMs)) return result;
+
+  const db = openReadOnlyCacheDb(cacheDbPath);
+  if (!db) {
+    for (const spec of normalizedSpecs) spec.bucket.dbOk = false;
+    return result;
+  }
+  try {
+    const upstreamExpr = dbHasUpstreamModelCols(db, cacheDbPath) ? 'upstream_model' : 'NULL AS upstream_model';
+    const rows = db.prepare(
+      `SELECT conv_id, step_index, created_at_ms, model, ${upstreamExpr}, input_tokens, cache_read_tokens, output_tokens
+       FROM step_ledger
+       WHERE step_type = 'PLANNER_RESPONSE' AND created_at_ms >= ? AND created_at_ms <= ?`
+    ).all(Math.max(0, Math.min(nowMs, minSinceMs)), nowMs);
+
+    for (const r of rows) {
+      const effModel = String(r.upstream_model || r.model || '').trim();
+      const poolKey = classifyModelQuotaPool(effModel);
+      if (!poolKey) continue;
+      const ts = Number(r.created_at_ms || 0);
+      const uIn = Math.max(0, Number(r.input_tokens || 0));
+      const cRead = Math.max(0, Number(r.cache_read_tokens || 0));
+      const out = Math.max(0, Number(r.output_tokens || 0));
+      const totalTok = uIn + cRead + out;
+      const weightedTok = uIn + Math.round(cRead * 0.1) + out * 4;
+      const rates = resolveModelPricingRates(effModel, ts);
+      const costUsd = (uIn * rates.uncached + cRead * rates.cacheRead + out * rates.output) / 1_000_000;
+      const stepId = `${String(r.conv_id || '')}:${Number(r.step_index || 0)}`;
+
+      for (const spec of normalizedSpecs) {
+        if (!spec.poolSet.has(poolKey)) continue;
+        const acc = spec.bucket;
+        if (ts >= spec.sinceMs) {
+          acc.costUsd += costUsd; acc.weightedTokens += weightedTok; acc.tokens += totalTok; acc.calls += 1;
+          if (ts > acc.latestStepAtMs) acc.latestStepAtMs = ts;
+          const sub = acc.byPool[poolKey];
+          if (sub) { sub.costUsd += costUsd; sub.weightedTokens += weightedTok; sub.tokens += totalTok; sub.calls += 1; }
+        }
+        if (ts > spec.pendingSinceMs) {
+          acc.pendingCostUsd += costUsd; acc.pendingWeightedTokens += weightedTok; acc.pendingTokens += totalTok; acc.pendingCalls += 1;
+          if (ts > acc.latestPendingStepAtMs) acc.latestPendingStepAtMs = ts;
+          acc.pendingStepIds.push(stepId);
+          acc.pendingSteps.push({ id: stepId, ts });
+        }
+        if (spec.reconcileSinceMs > 0 && ts >= spec.reconcileSinceMs) {
+          acc.reconcileSteps.push({ id: stepId, ts, costUsd, weightedTokens: weightedTok });
+        }
+      }
+    }
+    return result;
+  } catch {
+    for (const spec of normalizedSpecs) spec.bucket.dbOk = false;
+    return result;
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
 const HOTSPOT_TRANSCRIPT_CACHE = new Map();
 
 function inferAppDataDirFromCacheDb(cacheDbPath) {

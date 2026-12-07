@@ -351,11 +351,16 @@
                 </button>
                 <span class="quota-minimal-source" id="quotaMinimalSource" data-i18n="quota.minimalSourceLocal">本机官方</span>
               </div>
-              <div class="quota-pools-popover" id="quotaPoolsPopover" role="dialog" aria-label="细分四池配额与烧速详情" hidden>
+              <div class="quota-pools-popover" id="quotaPoolsPopover" role="dialog" aria-label="细分四池配额与本机共享估算详情" data-i18n-aria="quota.fourPoolsAria" hidden>
                 <div class="quota-pools-pop-head">
-                  <span class="quota-pools-pop-title" data-i18n="quota.fourPoolsTitle">四池配额与可用时长</span>
-                  <button class="quota-pools-pop-close" id="quotaPoolsCloseBtn" type="button" aria-label="关闭">✕</button>
+                  <span class="quota-pools-pop-title" data-i18n="quota.fourPoolsTitle">四池配额与本机估算</span>
+                  <div class="quota-pools-pop-actions">
+                    <button class="quota-family-cfg-btn" id="quotaFamilyCfgBtn" type="button" aria-expanded="false" data-i18n="quota.familyBudgetBtn">共享预算</button>
+                    <button class="quota-pools-pop-close" id="quotaPoolsCloseBtn" type="button" aria-label="关闭" data-i18n-aria="quota.closeBtnAria">✕</button>
+                  </div>
                 </div>
+                <div class="quota-family-summary" id="quotaFamilySummary"></div>
+                <div class="quota-family-editor" id="quotaFamilyEditor" hidden></div>
                 <div class="quota-pools-grid" id="quotaPoolsGrid"></div>
               </div>
             </div>

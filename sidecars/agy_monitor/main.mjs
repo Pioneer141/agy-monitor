@@ -51,6 +51,11 @@ import {
 import { auditInstalledPlugins } from './backend/plugin_auditor.mjs';
 import { getPlatformCapabilities } from './backend/platform_caps.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
+import {
+  createFamilyQuotaTracker,
+  normalizeAccountId,
+  validateBudgetInput,
+} from './backend/family_quota_tracker.mjs';
 import { readSessionHandoffStatus, searchLocalSessions } from './backend/session_handoff.mjs';
 import {
   inspectProxyRuntimeStatus,
@@ -713,7 +718,7 @@ export function createHudTelemetryPublisher(
   store,
   cdpBridge = null,
   quotaClient = null,
-  { isLeader = null } = {},
+  { isLeader = null, familyQuotaTracker = null } = {},
 ) {
   let lastSig = '';
   let inFlight = false;
@@ -1052,6 +1057,32 @@ export function createHudTelemetryPublisher(
         if (compactQuota) {
           lastQuotaSnapshot = compactQuota;
           lastQuotaFetchedAtMs = Number(liveQuota?.fetchedAtMs) || Date.now();
+          if (
+            familyQuotaTracker &&
+            typeof familyQuotaTracker.observeAndEnrich === 'function' &&
+            liveQuota?.ok &&
+            !liveQuota.disabled &&
+            !liveQuota.stale &&
+            Array.isArray(liveQuota.groups) &&
+            liveQuota.groups.length > 0
+          ) {
+            try {
+              const cachedEmail =
+                liveQuota.source === 'official_local_ls' && typeof quotaClient?.getCachedUserEmail === 'function'
+                  ? String(quotaClient.getCachedUserEmail() || '').trim()
+                  : '';
+              const summaryForTracker =
+                !liveQuota.userEmail && !liveQuota.email && cachedEmail
+                  ? { ...liveQuota, userEmail: cachedEmail }
+                  : liveQuota;
+              const quickPools = buildDetailedQuotaPools(summaryForTracker, null);
+              familyQuotaTracker.observeAndEnrich(summaryForTracker, quickPools.detailedPools, null, {
+                observeOnly: true,
+              });
+            } catch {
+              // Non-fatal family quota background tracking error
+            }
+          }
         } else if (liveQuota && liveQuota.ok === false && lastQuotaSnapshot) {
           const nowMs = Date.now();
           const resetExpired =
@@ -1226,6 +1257,7 @@ export function createMonitorHandlers({
   hudPublisher = null,
   cdpBridge = null,
   quotaClient = null,
+  familyQuotaTracker = null,
   quotaAutoResumeWatcher = null,
   geminiWarmKeeper = null,
   geminiCheckupRunner = runGeminiNetworkCheckup,
@@ -1272,6 +1304,12 @@ export function createMonitorHandlers({
       isEnabled: isQuotaEnabledFn,
       isPassiveOnly: async () => (await getAntiBanPolicyFn()).blockActiveQuotaRpc,
     });
+  const familyTracker =
+    familyQuotaTracker ||
+    createFamilyQuotaTracker({
+      trackerFile: resolvedPaths.familyQuotaTrackerFile,
+      cacheDbPath: resolvedPaths.cacheDbPath,
+    });
   const quotaAutoResume =
     quotaAutoResumeWatcher ||
     createQuotaAutoResumeWatcher({
@@ -1281,7 +1319,11 @@ export function createMonitorHandlers({
       sidecarBridge,
       getAntiBanPolicy: (p) => getAntiBanPolicy(p),
     });
-  const hud = hudPublisher || createHudTelemetryPublisher(resolvedPaths, store, cdp, quota);
+  const hud =
+    hudPublisher ||
+    createHudTelemetryPublisher(resolvedPaths, store, cdp, quota, {
+      familyQuotaTracker: familyTracker,
+    });
   const accounts =
     accountManager ||
     createAccountManager({
@@ -1819,6 +1861,8 @@ export function createMonitorHandlers({
     });
   });
 
+  const lastLiveQuotaByAccount = new Map();
+
   register('GET', '/api/quota', async (data = {}) => {
     const prefs = await store.getPrefs().catch(() => ({}));
     const enabled = await isQuotaEnabledFn();
@@ -1851,10 +1895,36 @@ export function createMonitorHandlers({
       }
       const burnStats = queryQuotaPoolBurnStats(resolvedPaths.cacheDbPath);
       const enriched = buildDetailedQuotaPools(summary, burnStats);
+      const cachedEmail =
+        summary.source === 'official_local_ls' && typeof quota.getCachedUserEmail === 'function'
+          ? String(quota.getCachedUserEmail() || '').trim()
+          : '';
+      const effectiveSummary =
+        !summary.userEmail && !summary.email && cachedEmail
+          ? { ...summary, userEmail: cachedEmail }
+          : summary;
+      const acctId = normalizeAccountId(effectiveSummary.userEmail || effectiveSummary.email || '');
+      if (acctId) {
+        const prevCached = lastLiveQuotaByAccount.get(acctId);
+        const prevTs = Number(prevCached?.summary?.fetchedAtMs || 0);
+        const nextTs = Number(effectiveSummary.fetchedAtMs || 0);
+        if (!prevCached || nextTs >= prevTs) {
+          lastLiveQuotaByAccount.set(acctId, {
+            summary: effectiveSummary,
+            detailedPools: enriched.detailedPools,
+          });
+        }
+        if (lastLiveQuotaByAccount.size > 16) {
+          const oldest = lastLiveQuotaByAccount.keys().next().value;
+          if (oldest) lastLiveQuotaByAccount.delete(oldest);
+        }
+      }
+      const tracked = familyTracker.observeAndEnrich(effectiveSummary, enriched.detailedPools);
       return {
         ...summary,
         groups: enriched.groups,
-        detailedPools: enriched.detailedPools,
+        detailedPools: tracked.detailedPools,
+        familyQuota: tracked.familyQuota,
       };
     }
     return summary;
@@ -2905,6 +2975,65 @@ export function createMonitorHandlers({
           };
     return { ok: true, statusLine: res.statusLine, quotaCompliance };
   });
+
+  const FAMILY_ERR_STATUS = {
+    missing_account: [400, '尚未识别当前账号'],
+    account_changed: [409, '当前账号已切换，请刷新配额后再操作'],
+    unsupported_state_version: [409, null],
+    lock_lost: [409, null],
+    lock_timeout: [503, null],
+    corrupt_state_file: [500, null],
+  };
+
+  const resolveAuthoritativeAccountKey = (clientAccountKey = '') => {
+    const auth = typeof familyTracker.getAuthoritativeIdentity === 'function'
+      ? familyTracker.getAuthoritativeIdentity()
+      : { accountKey: familyTracker.getActiveAccountKey() || '', identityEpoch: null, observedLive: Boolean(familyTracker.hasObservedLiveSnapshot?.() || familyTracker.getActiveAccountKey()) };
+    const activeKey = auth.accountKey || '';
+    const cachedEmail = !activeKey && !auth.observedLive && typeof quota.getCachedUserEmail === 'function'
+      ? String(quota.getCachedUserEmail() || '').trim()
+      : '';
+    const serverKey = activeKey || normalizeAccountId(cachedEmail) || '';
+    const clientKey = normalizeAccountId(clientAccountKey);
+    if (!serverKey) return { ok: false, status: 400, errorCode: 'missing_account', error: '尚未识别当前账号' };
+    if (clientKey && clientKey !== serverKey) return { ok: false, status: 409, errorCode: 'account_changed', error: '当前账号已切换，请刷新配额后再操作' };
+    return { ok: true, accountKey: serverKey, expectedIdentityEpoch: auth.identityEpoch, requireActiveMatch: Boolean(activeKey) };
+  };
+
+  const reEnrichReadOnlyForAccount = (accountKey) => {
+    const cached = lastLiveQuotaByAccount.get(accountKey);
+    if (!cached?.summary?.ok || cached.summary.disabled || !cached.summary.groups?.length || !Array.isArray(cached.detailedPools)) return null;
+    return familyTracker.observeAndEnrich(cached.summary, cached.detailedPools, null, { readOnlyView: true });
+  };
+
+  const mapFamilyMutationError = (err, fallbackMsg) => {
+    const code = String(err?.code || '').trim();
+    const hit = FAMILY_ERR_STATUS[code];
+    return errorResponse(ResponseCtor, hit ? hit[0] : 500, sanitizeErrorMessage(err, hit?.[1] || fallbackMsg), {
+      errorCode: hit ? code : 'persist_failed',
+    });
+  };
+
+  const runFamilyRoute = async (accountKey, execMutation, fallbackMsg) => {
+    const bound = resolveAuthoritativeAccountKey(accountKey);
+    if (!bound.ok) return errorResponse(ResponseCtor, bound.status, bound.error, { errorCode: bound.errorCode });
+    try {
+      const res = await execMutation({ accountKey: bound.accountKey, expectedIdentityEpoch: bound.expectedIdentityEpoch, requireActiveMatch: bound.requireActiveMatch });
+      const refreshed = reEnrichReadOnlyForAccount(res.accountKey);
+      return { ok: true, accountKey: res.accountKey, budget: res.budget, ...(refreshed ? { detailedPools: refreshed.detailedPools, familyQuota: refreshed.familyQuota } : {}) };
+    } catch (err) {
+      return mapFamilyMutationError(err, fallbackMsg);
+    }
+  };
+
+  register('POST', '/api/quota/family-budget', async (data = {}) => {
+    const validated = validateBudgetInput(data);
+    if (!validated.ok) return errorResponse(ResponseCtor, 400, validated.error || '预算参数无效', { errorCode: validated.errorCode || 'invalid_payload' });
+    return runFamilyRoute(data.accountKey, (opts) => familyTracker.updateBudget(validated.value, opts), '保存共享预算失败，请检查本地数据目录权限');
+  });
+
+  register('POST', '/api/quota/family-reset', async (data = {}) =>
+    runFamilyRoute(data.accountKey, (opts) => familyTracker.resetCurrentTracking(opts), '重置本机配额统计失败'));
 
   register('POST', '/api/rescan', async () => {
     triggerRescan?.();
@@ -4816,6 +4945,11 @@ export async function startSidecarServer({
     isPassiveOnly: async () => (await getServerAntiBanPolicyFn()).blockActiveQuotaRpc,
   });
   const isOwnerActive = () => leaderLease.isLeader();
+  const sharedFamilyQuotaTracker = createFamilyQuotaTracker({
+    trackerFile: paths.familyQuotaTrackerFile,
+    cacheDbPath: paths.cacheDbPath,
+    isWriter: isOwnerActive,
+  });
   const resolveLatestCdpState = async () => {
     const [themes, prefs] = await Promise.all([storage.getThemes(), storage.getPrefs()]);
     const liteMode = Boolean(prefs?.liteMode);
@@ -4837,6 +4971,7 @@ export async function startSidecarServer({
   });
   hudPublisher = createHudTelemetryPublisher(paths, storage, cdpBridge, sharedQuotaClient, {
     isLeader: isOwnerActive,
+    familyQuotaTracker: sharedFamilyQuotaTracker,
   });
 
   const sharedAlertNotifier = createAlertNotifier({
@@ -4972,6 +5107,7 @@ export async function startSidecarServer({
     hudPublisher,
     cdpBridge,
     quotaClient: sharedQuotaClient,
+    familyQuotaTracker: sharedFamilyQuotaTracker,
     quotaAutoResumeWatcher: sharedQuotaAutoResume,
     geminiWarmKeeper: sharedGeminiWarmKeeper,
     accountManager: sharedAccountManager,

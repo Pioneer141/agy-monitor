@@ -217,6 +217,7 @@ export function resolvePaths(overrides = {}) {
     themesFile: path.join(pluginDataDir, 'themes.json'),
     customPresetsFile: path.join(pluginDataDir, 'presets_custom.json'),
     quotaAnchorsFile: path.join(pluginDataDir, 'quota_anchors.json'),
+    familyQuotaTrackerFile: path.join(pluginDataDir, 'family_quota_tracker.json'),
     officialStatusLineQuotaFile: path.resolve(
       overrides.officialStatusLineQuotaFile ||
         process.env.AGY_STATUSLINE_QUOTA_FILE ||

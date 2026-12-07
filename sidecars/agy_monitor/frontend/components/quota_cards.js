@@ -128,7 +128,7 @@ function createRingSvg(fraction, isAvailable) {
   return svg;
 }
 
-async function requestQuotaJson(apiFetch, url) {
+async function requestQuotaJson(apiFetch, url, options = {}) {
   const fetcher =
     typeof apiFetch === "function"
       ? apiFetch
@@ -138,11 +138,18 @@ async function requestQuotaJson(apiFetch, url) {
   if (!fetcher) {
     throw new Error("window.sidecar.fetch is unavailable");
   }
-  const res = await fetcher(url, { method: "GET" });
+  const reqOpts = { method: "GET", ...options };
+  if (reqOpts.body !== undefined && !reqOpts.headers) {
+    reqOpts.headers = { "Content-Type": "application/json" };
+  }
+  const res = await fetcher(url, reqOpts);
   if (res && typeof res.json === "function") {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`);
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = Number(res.status) || 0;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -160,10 +167,22 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   const poolsPopover = document.getElementById("quotaPoolsPopover");
   const poolsGrid = document.getElementById("quotaPoolsGrid");
   const poolsCloseBtn = document.getElementById("quotaPoolsCloseBtn");
+  const familyCfgBtn = document.getElementById("quotaFamilyCfgBtn");
+  const familySummaryEl = document.getElementById("quotaFamilySummary");
+  const familyEditorEl = document.getElementById("quotaFamilyEditor");
+  const popoverOriginalParent = poolsPopover?.parentNode || null;
+  const popoverOriginalNextSibling = poolsPopover?.nextSibling || null;
 
   let translator = t;
   let enabled = initialEnabled !== false;
   let poolsOpen = false;
+  let familyEditorOpen = false;
+  let editorDraftAccountKey = "";
+  let familyBusy = false;
+  let familyFeedback = "";
+  let familyFeedbackTimer = null;
+  let stateEpoch = 0;
+  let activeFamilyReqId = 0;
   let state = {
     phase: "loading", // loading | ready | unavailable | disabled
     stale: false,
@@ -172,6 +191,7 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     fetchedAtMs: 0,
     groups: [],
     detailedPools: [],
+    familyQuota: null,
   };
   let inFlight = false;
   let destroyed = false;
@@ -204,17 +224,419 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     return String(Math.round(v));
   }
 
-  function setPoolsOpen(nextOpen) {
+  function formatPct1(n) {
+    const v = Math.max(0, Number(n) || 0);
+    return Number.isInteger(v) ? String(v) : v.toFixed(1);
+  }
+
+  function safeFocus(el, preventScroll = true) {
+    if (typeof el?.focus !== "function") return;
+    try {
+      el.focus(preventScroll ? { preventScroll: true } : undefined);
+    } catch {
+      try { el.focus(); } catch { /* headless DOM */ }
+    }
+  }
+
+  function isFamilyBudgetEnabled() {
+    return Boolean(state.familyQuota?.budget) && state.familyQuota.budget.enabled !== false;
+  }
+
+  function showFamilyFeedback(text) {
+    familyFeedback = String(text || "");
+    if (familyFeedbackTimer) clearTimeout(familyFeedbackTimer);
+    if (familyFeedback) {
+      familyFeedbackTimer = setTimeout(() => {
+        familyFeedbackTimer = null;
+        familyFeedback = "";
+        if (poolsOpen) { renderFamilySummary(); positionPoolsPopover(); }
+      }, 2400);
+    }
+    if (poolsOpen) renderFamilySummary();
+  }
+
+  function syncPoolsButtonBudgetBadge() {
+    if (!poolsToggleBtn) return;
+    const status = enabled && state.phase === "ready" && isFamilyBudgetEnabled() ? state.familyQuota?.overallBudgetStatus || "ok" : "ok";
+    poolsToggleBtn.classList.toggle("is-budget-warn", status === "warn");
+    poolsToggleBtn.classList.toggle("is-budget-over", status === "over");
+    poolsToggleBtn.title = status === "over"
+      ? tr("quota.fourPoolsTitleOver", "个人共享额度已超预算上限，点击展开四池详情")
+      : status === "warn"
+        ? tr("quota.fourPoolsTitleWarn", "个人共享额度临近预算上限，点击展开四池详情")
+        : tr("quota.fourPoolsTitleDefault", "展开查看细分四池配额、个人共享占比与预计可用时长");
+  }
+
+  function ensurePoolsPopoverPortaled() {
+    if (poolsPopover && typeof document !== "undefined" && document.body && poolsPopover.parentNode !== document.body) {
+      document.body.appendChild(poolsPopover);
+    }
+  }
+
+  function restorePoolsPopoverHome() {
+    if (!poolsPopover || !popoverOriginalParent || poolsPopover.parentNode === popoverOriginalParent) return;
+    try {
+      if (popoverOriginalNextSibling?.parentNode === popoverOriginalParent) popoverOriginalParent.insertBefore(poolsPopover, popoverOriginalNextSibling);
+      else popoverOriginalParent.appendChild(poolsPopover);
+    } catch { /* detached parent */ }
+  }
+
+  function positionPoolsPopover() {
+    if (!poolsPopover || !poolsOpen || typeof window === "undefined") return;
+    ensurePoolsPopoverPortaled();
+    const vw = Math.max(1, window.innerWidth || document.documentElement?.clientWidth || 480);
+    const vh = Math.max(1, window.innerHeight || document.documentElement?.clientHeight || 640);
+    const margin = vw < 160 || vh < 160 ? 2 : Math.min(10, Math.max(4, Math.floor(vw * 0.03)));
+    const gap = Math.min(8, Math.max(2, margin));
+    const popW = Math.min(492, Math.max(1, vw - margin * 2));
+    const maxAllowedH = Math.max(1, vh - margin * 2);
+    poolsPopover.style.width = `${popW}px`;
+    poolsPopover.style.maxHeight = `${maxAllowedH}px`;
+    poolsPopover.classList.toggle("is-narrow", popW < 400);
+    poolsPopover.classList.toggle("is-ultra-narrow", popW < 220);
+
+    const rawRect = poolsToggleBtn?.getBoundingClientRect?.() || null;
+    const anchorVisible = Boolean(rawRect && rawRect.width > 0 && rawRect.height > 0 && rawRect.bottom >= 0 && rawRect.top <= vh && rawRect.right >= 0 && rawRect.left <= vw);
+    const anchorRight = anchorVisible ? rawRect.right : vw - margin;
+    const anchorTop = anchorVisible ? Math.max(margin, Math.min(vh - margin, rawRect.top)) : vh - margin;
+    const anchorBottom = anchorVisible ? Math.max(margin, Math.min(vh - margin, rawRect.bottom)) : vh - margin;
+    const naturalH = Math.min(maxAllowedH, Math.ceil(poolsPopover.scrollHeight || maxAllowedH));
+    const left = Math.max(margin, Math.min(Math.max(margin, vw - margin - popW), anchorRight - popW));
+    const rawTop = !anchorVisible
+      ? Math.round((vh - naturalH) / 2)
+      : (anchorTop - gap - naturalH >= margin || anchorBottom + gap + naturalH > vh - margin ? anchorTop - gap - naturalH : anchorBottom + gap);
+    poolsPopover.style.left = `${Math.round(left)}px`;
+    poolsPopover.style.top = `${Math.round(Math.max(margin, Math.min(Math.max(margin, vh - margin - naturalH), rawTop)))}px`;
+  }
+
+  const getFocusableInPopover = () => poolsPopover
+    ? Array.from(poolsPopover.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])')).filter((el) => !el.closest("[hidden]"))
+    : [];
+
+  function setFamilyEditorOpen(nextOpen) {
+    familyEditorOpen = Boolean(nextOpen) && poolsOpen;
+    if (familyEditorEl) familyEditorEl.hidden = !familyEditorOpen;
+    if (familyCfgBtn) {
+      familyCfgBtn.setAttribute("aria-expanded", String(familyEditorOpen));
+      familyCfgBtn.classList.toggle("is-open", familyEditorOpen);
+    }
+    if (familyEditorOpen) renderFamilyEditor();
+    if (poolsOpen) {
+      renderFamilySummary();
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(positionPoolsPopover);
+      else positionPoolsPopover();
+    }
+  }
+
+  function setPoolsOpen(nextOpen, { restoreFocus = false } = {}) {
+    const wasOpen = poolsOpen;
     poolsOpen = Boolean(nextOpen) && enabled;
-    if (poolsPopover) poolsPopover.hidden = !poolsOpen;
+    if (poolsOpen) ensurePoolsPopoverPortaled();
+    if (poolsPopover) {
+      poolsPopover.hidden = !poolsOpen;
+      if (poolsOpen && !poolsPopover.hasAttribute("tabindex")) poolsPopover.setAttribute("tabindex", "-1");
+    }
     if (poolsToggleBtn) {
       poolsToggleBtn.setAttribute("aria-expanded", String(poolsOpen));
       poolsToggleBtn.classList.toggle("is-open", poolsOpen);
     }
-    if (poolsOpen) renderDetailedPools();
+    if (!poolsOpen) {
+      setFamilyEditorOpen(false);
+      if (wasOpen && restoreFocus && enabled) safeFocus(poolsToggleBtn, false);
+      return;
+    }
+    renderDetailedPools();
+    positionPoolsPopover();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(positionPoolsPopover);
+    if (!wasOpen && poolsPopover) safeFocus(familyCfgBtn || poolsCloseBtn || poolsPopover);
+  }
+
+  function classifyFamilyRequestError(err) {
+    const status = Number(err?.status || 0);
+    const code = String(err?.data?.errorCode || "").trim();
+    if (status === 404) return tr("quota.familyNeedRestart", "需重启插件");
+    const byCode = {
+      unsupported_state_version: ["quota.familyErrUnsupportedVersion", "本地状态版本过高，已保留原文件"],
+      corrupt_state_file: ["quota.familyErrCorruptState", "本地状态文件异常，已保留原文件"],
+      lock_lost: ["quota.familyErrLockConflict", "写入冲突，请重试"],
+      lock_timeout: ["quota.familyErrLockConflict", "写入冲突，请重试"],
+      account_changed: ["quota.familyErrAccountChanged", "账号已切换，请刷新"],
+      missing_account: ["quota.familyErrMissingAccount", "尚未识别当前账号"],
+      invalid_member_count: ["quota.familyErrInvalidMembers", "人数需为 1~12 整数"],
+      invalid_cap: ["quota.familyInvalidInput", "请输入 1~100 整数"],
+      invalid_payload: ["quota.familyInvalidInput", "请输入 1~100 整数"],
+    };
+    if (byCode[code]) return tr(byCode[code][0], byCode[code][1]);
+    if (status === 409) return tr("quota.familyErrAccountChanged", "账号已切换，请刷新");
+    if (status === 400) return tr("quota.familyInvalidInput", "请输入 1~100 整数");
+    return tr("quota.familySaveFailed", "保存失败");
+  }
+
+  function isStaleFamilyMutation(reqId, reqEpoch, targetKey) {
+    if (destroyed || reqId !== activeFamilyReqId || reqEpoch !== stateEpoch || state.phase !== "ready") return true;
+    return Boolean(targetKey) && String(state.familyQuota?.accountKey || "") !== targetKey;
+  }
+
+  async function runFamilyMutation(url, buildBody, { boundAccountKey = "", validateRes, onApplied } = {}) {
+    if (familyBusy || destroyed) return;
+    const currentKey = String(state.familyQuota?.accountKey || "");
+    const targetKey = String(boundAccountKey || editorDraftAccountKey || currentKey);
+    if (boundAccountKey && currentKey && boundAccountKey !== currentKey) {
+      showFamilyFeedback(tr("quota.familyErrAccountChanged", "账号已切换，请刷新"));
+      if (poolsOpen && familyEditorOpen) renderFamilyEditor();
+      return;
+    }
+    const reqId = ++activeFamilyReqId;
+    const reqEpoch = stateEpoch;
+    familyBusy = true;
+    showFamilyFeedback(tr("quota.familySaving", "保存中…"));
+    try {
+      const res = await requestQuotaJson(apiFetch, url, { method: "POST", body: JSON.stringify(buildBody(targetKey)) });
+      const respKey = String(res?.familyQuota?.accountKey || res?.accountKey || "");
+      if (isStaleFamilyMutation(reqId, reqEpoch, targetKey) || (targetKey && respKey && respKey !== targetKey)) {
+        if (reqId === activeFamilyReqId) familyBusy = false;
+        return;
+      }
+      if (!validateRes(res)) throw Object.assign(new Error("Backend not reloaded"), { status: 404 });
+      stateEpoch += 1;
+      state = {
+        ...state,
+        ...(Array.isArray(res.detailedPools) ? { detailedPools: res.detailedPools } : {}),
+        ...(res.familyQuota ? { familyQuota: res.familyQuota } : res.budget ? { familyQuota: { ...(state.familyQuota || {}), budget: res.budget } } : {}),
+      };
+      familyBusy = false;
+      syncPoolsButtonBudgetBadge();
+      onApplied(res);
+    } catch (err) {
+      if (isStaleFamilyMutation(reqId, reqEpoch, targetKey)) {
+        if (reqId === activeFamilyReqId) familyBusy = false;
+        return;
+      }
+      familyBusy = false;
+      showFamilyFeedback(classifyFamilyRequestError(err));
+    }
+  }
+
+  function saveFamilyBudget(payload, { focusKey = "", boundAccountKey = "" } = {}) {
+    return runFamilyMutation(
+      "/api/quota/family-budget",
+      (targetKey) => ({ ...payload, ...(targetKey ? { accountKey: targetKey } : {}) }),
+      {
+        boundAccountKey,
+        validateRes: (res) => Boolean(res?.budget),
+        onApplied: (res) => {
+          const justDisabled = payload.enabled === false && res.budget?.enabled === false;
+          showFamilyFeedback(justDisabled ? tr("quota.familyDisabledDone", "已关闭共享预算") : tr("quota.familySaved", "已保存"));
+          if (!poolsOpen) return;
+          if (justDisabled) { setFamilyEditorOpen(false); safeFocus(familyCfgBtn); }
+          renderDetailedPools();
+          if (familyEditorOpen && !justDisabled) renderFamilyEditor({ restoreFocusKey: focusKey });
+        },
+      }
+    );
+  }
+
+  function resetFamilyTracking({ boundAccountKey = "" } = {}) {
+    return runFamilyMutation(
+      "/api/quota/family-reset",
+      (targetKey) => ({ accountKey: targetKey }),
+      {
+        boundAccountKey,
+        validateRes: (res) => res?.ok === true,
+        onApplied: () => {
+          showFamilyFeedback(tr("quota.familyResetDone", "已重置本账号统计"));
+          if (poolsOpen) renderDetailedPools();
+        },
+      }
+    );
+  }
+
+  function renderFamilySummary() {
+    if (!familySummaryEl) return;
+    familySummaryEl.textContent = "";
+    const backendReady = Boolean(state.familyQuota?.budget);
+    const identityReady = state.familyQuota?.identityReady !== false;
+    const budgetEnabled = isFamilyBudgetEnabled();
+    if (!budgetEnabled && !familyEditorOpen && !familyFeedback) {
+      familySummaryEl.hidden = true;
+      familySummaryEl.title = "";
+      return;
+    }
+    familySummaryEl.hidden = false;
+    const budget = state.familyQuota?.budget || { enabled: false, memberCount: 4, fiveHourCapPct: 25, weeklyCapPct: 25 };
+    const status = backendReady && identityReady && budgetEnabled ? state.familyQuota?.overallBudgetStatus || "ok" : (!backendReady || !identityReady ? "warn" : "ok");
+
+    const txt = document.createElement("span");
+    txt.className = "quota-family-summary-text";
+    txt.textContent = !budgetEnabled && backendReady
+      ? tr("quota.familyDisabledLine", "共享预算已关闭（仅显示共享池配额）")
+      : tr("quota.familySummaryLine", "共享预算（{n}人）：5h ≤ {h}% · 周 ≤ {w}%", { n: budget.memberCount, h: budget.fiveHourCapPct, w: budget.weeklyCapPct });
+
+    const pill = document.createElement("span");
+    pill.className = `quota-family-status-pill is-${status}`;
+    familySummaryEl.title = "";
+    if (familyFeedback) pill.textContent = familyFeedback;
+    else if (!backendReady && state.phase === "ready") {
+      pill.textContent = tr("quota.familyNeedRestart", "需重启插件");
+      familySummaryEl.title = tr("quota.familyNeedRestartTip", "前端界面已更新，但后台服务仍是旧进程；请在插件管理中关闭再开启 AGY 控制台（或重启 Antigravity）即可生效。");
+    } else if (backendReady && !identityReady) pill.textContent = tr("quota.familyIdentityPending", "待识别账号");
+    else if (!budgetEnabled) pill.textContent = tr("quota.familyStatusOff", "已关闭");
+    else if (status === "over") pill.textContent = tr("quota.familyStatusOver", "已超预算");
+    else if (status === "warn") pill.textContent = tr("quota.familyStatusWarn", "临近上限");
+    else pill.textContent = tr("quota.familyStatusOk", "预算内");
+
+    familySummaryEl.appendChild(txt);
+    familySummaryEl.appendChild(pill);
+  }
+
+  function renderFamilyEditor({ restoreFocusKey = "" } = {}) {
+    if (!familyEditorEl) return;
+    const activeFocusKey = restoreFocusKey || (document.activeElement && familyEditorEl.contains(document.activeElement) ? document.activeElement.getAttribute?.("data-focus-key") || "" : "");
+    const focusMap = new Map();
+    const makeBtn = (fk, cls, text, onClick) => {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = cls; btn.textContent = text;
+      btn.setAttribute("data-focus-key", fk); focusMap.set(fk, btn);
+      btn.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+      return btn;
+    };
+    const makeCapInput = (fk, label, val) => {
+      const grp = document.createElement("label");
+      grp.className = "quota-family-input-group"; grp.textContent = label;
+      const inp = document.createElement("input");
+      inp.type = "number"; inp.min = "1"; inp.max = "100"; inp.step = "1"; inp.value = String(val);
+      inp.className = "quota-family-num-input is-mono"; inp.setAttribute("data-focus-key", fk);
+      focusMap.set(fk, inp); inp.addEventListener("click", (e) => e.stopPropagation());
+      grp.appendChild(inp); grp.appendChild(document.createTextNode("%"));
+      return { grp, inp };
+    };
+    const parseStrictCap = (s) => (/^\d{1,3}$/.test(String(s ?? "").trim()) && Number(s) >= 1 && Number(s) <= 100 ? Number(s) : null);
+
+    familyEditorEl.textContent = "";
+    const draftAccountKey = String(state.familyQuota?.accountKey || "");
+    editorDraftAccountKey = draftAccountKey;
+    const budgetEnabled = isFamilyBudgetEnabled();
+    const budget = state.familyQuota?.budget || { enabled: false, memberCount: 4, fiveHourCapPct: 25, weeklyCapPct: 25 };
+
+    const toggleRow = document.createElement("div");
+    toggleRow.className = "quota-family-editor-row";
+    const toggleLabel = document.createElement("span");
+    toggleLabel.textContent = tr("quota.familyToggleLabel", "个人共享估算");
+    toggleRow.appendChild(toggleLabel);
+    toggleRow.appendChild(makeBtn(
+      "toggle-enabled",
+      budgetEnabled ? "quota-family-action-btn is-secondary" : "quota-family-action-btn",
+      budgetEnabled ? tr("quota.familyDisableBtn", "关闭显示") : tr("quota.familyEnableBtn", "开启共享预算"),
+      () => void saveFamilyBudget({ enabled: !budgetEnabled }, { focusKey: "toggle-enabled", boundAccountKey: draftAccountKey })
+    ));
+    familyEditorEl.appendChild(toggleRow);
+
+    const presetRow = document.createElement("div");
+    presetRow.className = "quota-family-editor-row";
+    const presetLabel = document.createElement("span");
+    presetLabel.textContent = tr("quota.familyMembersLabel", "按人数均分");
+    presetRow.appendChild(presetLabel);
+    [2, 3, 4, 5, 6].forEach((count) => {
+      const share = Math.floor(100 / count);
+      const fk = `preset-${count}`;
+      const isAct = budgetEnabled && Number(budget.memberCount) === count && Number(budget.fiveHourCapPct) === share && Number(budget.weeklyCapPct) === share;
+      const label = 100 % count !== 0
+        ? tr("quota.familyPresetApprox", "{n}人 ~{pct}%", { n: count, pct: share })
+        : tr("quota.familyPresetItem", "{n}人 {pct}%", { n: count, pct: share });
+      presetRow.appendChild(makeBtn(fk, `quota-family-preset-btn${isAct ? " is-active" : ""}`, label, () =>
+        void saveFamilyBudget({ enabled: true, memberCount: count, fiveHourCapPct: share, weeklyCapPct: share }, { focusKey: fk, boundAccountKey: draftAccountKey })
+      ));
+    });
+    familyEditorEl.appendChild(presetRow);
+
+    const customRow = document.createElement("div");
+    customRow.className = "quota-family-editor-row";
+    const c5 = makeCapInput("cap-5h", tr("quota.familyCap5hLabel", "5h上限"), budget.fiveHourCapPct);
+    const cW = makeCapInput("cap-weekly", tr("quota.familyCapWeeklyLabel", "周上限"), budget.weeklyCapPct);
+    customRow.appendChild(c5.grp);
+    customRow.appendChild(cW.grp);
+    customRow.appendChild(makeBtn("save", "quota-family-action-btn", tr("quota.familySaveBtn", "保存"), () => {
+      const cap5 = parseStrictCap(c5.inp.value);
+      const capW = parseStrictCap(cW.inp.value);
+      if (cap5 === null) { showFamilyFeedback(tr("quota.familyInvalidInput", "请输入 1~100 整数")); c5.inp.focus?.(); return; }
+      if (capW === null) { showFamilyFeedback(tr("quota.familyInvalidInput", "请输入 1~100 整数")); cW.inp.focus?.(); return; }
+      void saveFamilyBudget({ enabled: true, memberCount: budget.memberCount, fiveHourCapPct: cap5, weeklyCapPct: capW }, { focusKey: "save", boundAccountKey: draftAccountKey });
+    }));
+    if (budgetEnabled) {
+      const resetBtn = makeBtn("reset", "quota-family-action-btn is-secondary", tr("quota.familyResetBtn", "重置本账号追踪"), () =>
+        void resetFamilyTracking({ boundAccountKey: draftAccountKey })
+      );
+      resetBtn.title = tr("quota.familyResetTitle", "仅清零当前账号的本机 5h 与周统计基线，不影响其他账号");
+      customRow.appendChild(resetBtn);
+    }
+    familyEditorEl.appendChild(customRow);
+
+    const hint = document.createElement("div");
+    hint.className = "quota-family-hint";
+    hint.textContent = tr("quota.familyHint", "基于本机请求与官方快照差分估算；并发时段按自校准拆分，窗口重置自动清零。");
+    familyEditorEl.appendChild(hint);
+
+    if (activeFocusKey && focusMap.has(activeFocusKey)) safeFocus(focusMap.get(activeFocusKey));
+  }
+
+  function buildPersonalShareRow({ labelText, winData, sharedWithParent, subSharePct }) {
+    if (!winData) return null;
+    const status = winData.budgetStatus || "ok";
+    const row = document.createElement("div"); row.className = "quota-personal-row";
+    const line = document.createElement("div"); line.className = "quota-personal-line is-mono";
+    const mine = document.createElement("span"); mine.className = "quota-personal-mine";
+    mine.appendChild(document.createTextNode(`${labelText} `));
+    const val = document.createElement("span"); val.className = `quota-personal-val is-${status}`;
+    val.textContent = `${winData.estimated ? "~" : ""}${formatPct1(winData.myUsedPct)}%`;
+    const cap = document.createElement("span"); cap.className = "quota-personal-cap"; cap.textContent = `/${winData.capPct}%`;
+    mine.appendChild(val); mine.appendChild(cap);
+    if (status === "over" || status === "warn") {
+      const badge = document.createElement("span"); badge.className = `quota-personal-badge is-${status}`;
+      badge.textContent = status === "over" ? tr("quota.familyOverTag", "超限") : tr("quota.familyWarnTag", "临近");
+      mine.appendChild(badge);
+    }
+    const right = document.createElement("span"); right.className = "quota-personal-pool";
+    right.textContent = sharedWithParent
+      ? tr("quota.familySubPoolShare", "本池占 {pct}%", { pct: formatPct1(subSharePct) })
+      : tr("quota.familyPoolUsed", "池用 {pct}%", { pct: formatPct1(winData.poolUsedPct) });
+    line.appendChild(mine); line.appendChild(right); row.appendChild(line);
+
+    const bar = document.createElement("div"); bar.className = "quota-personal-bar";
+    const fill = document.createElement("div"); fill.className = `quota-personal-bar-fill is-${status}`;
+    fill.style.width = `${Math.max(0, Math.min(100, Number(winData.budgetRatioPct) || 0))}%`;
+    bar.appendChild(fill); row.appendChild(bar);
+    return row;
+  }
+
+  function buildPersonalShareTooltip(ps) {
+    if (!ps) return "";
+    return [
+      [tr("quota.familyTipWin5h", "5h 窗口"), ps.fiveHour],
+      [tr("quota.familyTipWinWeekly", "周窗口"), ps.weekly],
+    ]
+      .filter(([, w]) => Boolean(w))
+      .map(([win, w]) => tr("quota.familyTipCompact", "{win}：本机估算 {est}{mine}% / 预算 {cap}%（池用 {pool}% · 剩余 {rem}%）", {
+        win, est: w.estimated ? "~" : "", mine: formatPct1(w.myUsedPct), cap: w.capPct,
+        pool: formatPct1(w.poolUsedPct), rem: formatPct1(w.remainingPct),
+      }))
+      .join("\n");
   }
 
   function renderDetailedPools() {
+    renderFamilySummary();
+    const curAcctKey = String(state.familyQuota?.accountKey || "");
+    const accountSwitchedWhileEditing =
+      familyEditorOpen && Boolean(editorDraftAccountKey) && Boolean(curAcctKey) && editorDraftAccountKey !== curAcctKey;
+    if (accountSwitchedWhileEditing) {
+      showFamilyFeedback(tr("quota.familyErrAccountChanged", "账号已切换，请刷新"));
+      renderFamilyEditor();
+    } else if (
+      familyEditorOpen &&
+      familyEditorEl &&
+      (!document.activeElement || !familyEditorEl.contains(document.activeElement))
+    ) {
+      renderFamilyEditor();
+    }
     if (!poolsGrid) return;
     poolsGrid.textContent = "";
     const pools = Array.isArray(state.detailedPools) ? state.detailedPools : [];
@@ -270,6 +692,33 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
       metrics.appendChild(rightTxt);
       card.appendChild(metrics);
 
+      const ps = pool.personalShare || null;
+      if (isFamilyBudgetEnabled() && ps && (ps.fiveHour || ps.weekly)) {
+        const personalBox = document.createElement("div");
+        personalBox.className = "quota-pool-personal";
+        personalBox.title = buildPersonalShareTooltip(ps);
+
+        const row5h = buildPersonalShareRow({
+          labelText: ps.sharedWithParent
+            ? tr("quota.familyParentMy5h", "主池我5h")
+            : tr("quota.familyMy5h", "我5h"),
+          winData: ps.fiveHour,
+          sharedWithParent: ps.sharedWithParent,
+          subSharePct: ps.subShare5hPct,
+        });
+        const rowWk = buildPersonalShareRow({
+          labelText: ps.sharedWithParent
+            ? tr("quota.familyParentMyWeekly", "主池我周")
+            : tr("quota.familyMyWeekly", "我周"),
+          winData: ps.weekly,
+          sharedWithParent: ps.sharedWithParent,
+          subSharePct: ps.subShareWeeklyPct,
+        });
+        if (row5h) personalBox.appendChild(row5h);
+        if (rowWk) personalBox.appendChild(rowWk);
+        card.appendChild(personalBox);
+      }
+
       const foot = document.createElement("div");
       foot.className = "quota-pool-foot";
       const shareStr = pool.isSharedPool && pool.shareOfParent5hPct > 0 ? ` · 占主池 ${pool.shareOfParent5hPct}%` : "";
@@ -279,6 +728,16 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
 
       poolsGrid.appendChild(card);
     });
+    if (poolsOpen) positionPoolsPopover();
+  }
+
+  if (familyCfgBtn) {
+    const onToggleFamilyCfg = (e) => {
+      e.stopPropagation();
+      setFamilyEditorOpen(!familyEditorOpen);
+    };
+    familyCfgBtn.addEventListener("click", onToggleFamilyCfg);
+    cleanups.push(() => familyCfgBtn.removeEventListener("click", onToggleFamilyCfg));
   }
 
   if (poolsToggleBtn) {
@@ -292,7 +751,7 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   if (poolsCloseBtn) {
     const onClosePools = (e) => {
       e.stopPropagation();
-      setPoolsOpen(false);
+      setPoolsOpen(false, { restoreFocus: true });
     };
     poolsCloseBtn.addEventListener("click", onClosePools);
     cleanups.push(() => poolsCloseBtn.removeEventListener("click", onClosePools));
@@ -301,15 +760,47 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     if (!poolsOpen) return;
     if (poolsPopover && poolsPopover.contains(e.target)) return;
     if (poolsToggleBtn && poolsToggleBtn.contains(e.target)) return;
-    setPoolsOpen(false);
+    setPoolsOpen(false, { restoreFocus: false });
   };
   const onDocKeyPools = (e) => {
-    if (e.key === "Escape" && poolsOpen) setPoolsOpen(false);
+    if (!poolsOpen) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setPoolsOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (e.key === "Tab" && poolsPopover && poolsPopover.contains(document.activeElement)) {
+      const focusables = getFocusableInPopover();
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first) {
+          e.preventDefault();
+          last.focus?.();
+        }
+      } else if (active === last) {
+        e.preventDefault();
+        first.focus?.();
+      }
+    }
+  };
+  const onWinRepositionPools = (e) => {
+    if (!poolsOpen) return;
+    if (e && e.type === "scroll" && poolsPopover && (e.target === poolsPopover || poolsPopover.contains(e.target))) {
+      return;
+    }
+    positionPoolsPopover();
   };
   document.addEventListener("click", onDocClickPools);
   document.addEventListener("keydown", onDocKeyPools);
+  window.addEventListener("resize", onWinRepositionPools, { passive: true });
+  window.addEventListener("scroll", onWinRepositionPools, { passive: true, capture: true });
   cleanups.push(() => document.removeEventListener("click", onDocClickPools));
   cleanups.push(() => document.removeEventListener("keydown", onDocKeyPools));
+  cleanups.push(() => window.removeEventListener("resize", onWinRepositionPools));
+  cleanups.push(() => window.removeEventListener("scroll", onWinRepositionPools, { capture: true }));
 
   function stopTimers() {
     if (pollTimer !== null) {
@@ -323,6 +814,10 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     if (activityTimer !== null) {
       clearTimeout(activityTimer);
       activityTimer = null;
+    }
+    if (familyFeedbackTimer !== null) {
+      clearTimeout(familyFeedbackTimer);
+      familyFeedbackTimer = null;
     }
   }
 
@@ -608,6 +1103,7 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   async function refresh({ force = false, refreshTier = false } = {}) {
     if (destroyed || !container || !enabled || inFlight) return null;
     inFlight = true;
+    const reqEpoch = stateEpoch;
     container.classList.add("is-refreshing");
 
     try {
@@ -618,7 +1114,20 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
         setEnabled(false);
         return data;
       }
+      // Discard stale GET responses if a newer POST mutation already updated state
+      if (reqEpoch !== stateEpoch) {
+        return data;
+      }
       if (data && data.ok && Array.isArray(data.groups) && data.groups.length > 0) {
+        const prevAccountKey = String(state.familyQuota?.accountKey || "");
+        const nextFamilyQuota =
+          data.familyQuota && typeof data.familyQuota === "object" ? data.familyQuota : null;
+        const nextAccountKey = String(nextFamilyQuota?.accountKey || "");
+        if (nextAccountKey !== prevAccountKey) {
+          stateEpoch += 1;
+          activeFamilyReqId += 1;
+          familyBusy = false;
+        }
         state = {
           phase: "ready",
           stale: Boolean(data.stale),
@@ -627,10 +1136,15 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           fetchedAtMs: Number(data.fetchedAtMs) || Date.now(),
           groups: data.groups,
           detailedPools: Array.isArray(data.detailedPools) ? data.detailedPools : [],
+          familyQuota: nextFamilyQuota,
         };
+        syncPoolsButtonBudgetBadge();
         if (poolsOpen) renderDetailedPools();
         onQuotaUpdate?.(data);
       } else if (data && data.passiveOnly) {
+        stateEpoch += 1;
+        activeFamilyReqId += 1;
+        familyBusy = false;
         state = {
           phase: "unavailable",
           stale: false,
@@ -638,7 +1152,11 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           error: String(data.error || ""),
           fetchedAtMs: Date.now(),
           groups: [],
+          detailedPools: [],
+          familyQuota: null,
         };
+        syncPoolsButtonBudgetBadge();
+        setPoolsOpen(false, { restoreFocus: false });
         onQuotaUpdate?.(null);
       } else if (state.phase === "ready" && state.groups.length > 0) {
         state = {
@@ -647,6 +1165,9 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           error: String(data?.error || ""),
         };
       } else {
+        stateEpoch += 1;
+        activeFamilyReqId += 1;
+        familyBusy = false;
         state = {
           phase: "unavailable",
           stale: false,
@@ -654,12 +1175,16 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           error: String(data?.error || ""),
           fetchedAtMs: Date.now(),
           groups: [],
+          detailedPools: [],
+          familyQuota: null,
         };
+        syncPoolsButtonBudgetBadge();
+        setPoolsOpen(false, { restoreFocus: false });
       }
       render();
       return data;
     } catch (err) {
-      if (destroyed || !enabled) return null;
+      if (destroyed || !enabled || reqEpoch !== stateEpoch) return null;
       if (state.phase === "ready" && state.groups.length > 0) {
         state = {
           ...state,
@@ -667,13 +1192,20 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
           error: err?.message ? String(err.message) : "",
         };
       } else {
+        stateEpoch += 1;
+        activeFamilyReqId += 1;
+        familyBusy = false;
         state = {
           phase: "unavailable",
           stale: false,
           error: err?.message ? String(err.message) : "",
           fetchedAtMs: Date.now(),
           groups: [],
+          detailedPools: [],
+          familyQuota: null,
         };
+        syncPoolsButtonBudgetBadge();
+        setPoolsOpen(false, { restoreFocus: false });
       }
       render();
       return null;
@@ -726,7 +1258,11 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     const prev = enabled;
     enabled = target;
     if (!enabled) {
+      stateEpoch += 1;
+      activeFamilyReqId += 1;
+      familyBusy = false;
       stopTimers();
+      setPoolsOpen(false, { restoreFocus: false });
       state = {
         phase: "disabled",
         stale: false,
@@ -734,7 +1270,10 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
         error: "",
         fetchedAtMs: 0,
         groups: [],
+        detailedPools: [],
+        familyQuota: null,
       };
+      syncPoolsButtonBudgetBadge();
       render();
       onQuotaUpdate?.(null);
       return Promise.resolve(null);
@@ -790,9 +1329,15 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     setTranslator(nextT) {
       translator = nextT;
       render();
+      if (poolsOpen) renderDetailedPools();
     },
     destroy() {
       destroyed = true;
+      setPoolsOpen(false, { restoreFocus: false });
+      if (familySummaryEl) familySummaryEl.textContent = "";
+      if (familyEditorEl) familyEditorEl.textContent = "";
+      if (poolsGrid) poolsGrid.textContent = "";
+      restorePoolsPopoverHome();
       stopTimers();
       cleanups.forEach((fn) => fn());
       cleanups.length = 0;
