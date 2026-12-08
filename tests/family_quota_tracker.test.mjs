@@ -903,3 +903,157 @@ test('round-5..7 attribution: 49-step & >512-step dedupe, delayed-delivery updat
     await env.cleanup();
   }
 });
+
+test('review fixes: opt-in zero-disk/zero-scan when disabled, prefetched SQLite reuse, upward recalibration, unsettled overflow eviction, and frontend closePools/disabled-when-anonymous', async () => {
+  const env = createTestEnv('agy-family-review-fixes-', Date.UTC(2026, 11, 8, 16, 0, 0));
+  try {
+    const { queryQuotaPoolBurnStats, queryQuotaLocalWorkBySpecs } = await import('../sidecars/agy_monitor/backend/telemetry.mjs');
+    let t = env.baseMs;
+
+    // 1. onlyTrackWhenBudgetEnabled: disabled account performs zero SQLite scans and creates no files
+    let optInQueries = 0;
+    const optInFile = path.join(env.tmpDir, 'opt_in_only.json');
+    const optInTr = env.makeTracker({
+      trackerFile: optInFile,
+      onlyTrackWhenBudgetEnabled: true,
+      now: () => t,
+      queryLocalWorkFn: (p, specs, nowMs, opts) => { optInQueries += 1; return queryQuotaLocalWorkBySpecs(p, specs, nowMs, opts); },
+    });
+    const outDisabled = env.obs(optInTr, { fetchedAtMs: t, gem5h: 0.9, gemWk: 0.9, email: 'optin@example.com' });
+    await optInTr.flush();
+    assert.equal(outDisabled.familyQuota.identityReady, true);
+    assert.equal(outDisabled.familyQuota.budget.enabled, false);
+    assert.equal(optInQueries, 0, 'Disabled opt-in tracker must not scan SQLite');
+    assert.equal(fs.existsSync(optInFile), false, 'Disabled opt-in tracker must not create tracker file');
+    assert.equal(fs.existsSync(`${optInFile}.lockdb`), false, 'Disabled opt-in tracker must not create lockdb');
+
+    // Enabling budget immediately persists and tracks subsequent drops
+    const optInKey = outDisabled.familyQuota.accountKey;
+    await optInTr.updateBudget({ enabled: true, memberCount: 4, fiveHourCapPct: 25, weeklyCapPct: 25 }, { accountKey: optInKey });
+    assert.equal(fs.existsSync(optInFile), true);
+    env.obs(optInTr, { fetchedAtMs: (t += 10_000), gem5h: 0.9, gemWk: 0.9, email: 'optin@example.com' });
+    env.insertStep(t + 2_000, 'gemini-3-pro', 150_000, 0, { convId: 'optin-1', stepIndex: 1 });
+    const outEnabled = env.obs(optInTr, { fetchedAtMs: (t += 10_000), gem5h: 0.88, gemWk: 0.88, email: 'optin@example.com' });
+    assert.equal(gemFh(outEnabled).myUsedPct, 2);
+
+    // 2. Single-pass prefetched step rows avoid reopening SQLite
+    const burn = queryQuotaPoolBurnStats(env.dbPath, t, { includeStepRows: true });
+    assert.equal(burn.dbOk, true);
+    const missingDb = path.join(env.tmpDir, 'nonexistent_cache.db');
+    const prefetchedWork = queryQuotaLocalWorkBySpecs(
+      missingDb,
+      [{ key: 'gemini:fiveHour', sinceMs: t - 30_000, pendingSinceMs: t - 30_000, reconcileSinceMs: 0, includePools: ['gemini_standard'] }],
+      t,
+      { prefetched: burn },
+    );
+    assert.equal(prefetchedWork['gemini:fiveHour'].dbOk, true);
+    assert.equal(prefetchedWork['gemini:fiveHour'].calls, 1);
+    assert.ok(prefetchedWork['gemini:fiveHour'].costUsd > 0.25);
+
+    // 3. Upward recalibration breaks one-way downward ratchet after 4 consistent variable-size solo drops
+    let tu = env.baseMs + 30 * 60_000;
+    const upTr = env.makeTracker({ trackerFile: path.join(env.tmpDir, 'upward_recal.json'), now: () => tu });
+    env.obs(upTr, { fetchedAtMs: tu, gem5h: 1.0, gemWk: 1.0, email: 'up@example.com' });
+    let remUp = 1.0;
+    for (let i = 1; i <= 2; i += 1) {
+      env.insertStep(tu + 5_000, 'gemini-3-pro', 150_000, 0, { convId: 'up-base', stepIndex: i });
+      remUp = r4(remUp - 0.01);
+      env.obs(upTr, { fetchedAtMs: (tu += 20_000), gem5h: remUp, gemWk: remUp, email: 'up@example.com' });
+    }
+    let fhUp = null;
+    for (const [idx, inTok, drop] of [[1, 100_000, 0.01], [2, 200_000, 0.02], [3, 120_000, 0.012], [4, 240_000, 0.024]]) {
+      env.insertStep(tu + 5_000, 'gemini-3-pro', inTok, 0, { convId: 'up-shift', stepIndex: idx });
+      remUp = r4(remUp - drop);
+      fhUp = gemFh(env.obs(upTr, { fetchedAtMs: (tu += 20_000), gem5h: remUp, gemWk: remUp, email: 'up@example.com' }));
+    }
+    assert.ok(fhUp.pctPerUsd > 4.5 && fhUp.pctPerUsd < 5.5, `Expected upward recalibration near 5.0; got ${fhUp.pctPerUsd}`);
+    const unattrBefore = fhUp.unattributedUsedPct;
+    const myBefore = fhUp.myUsedPct;
+    env.insertStep(tu + 5_000, 'gemini-3-pro', 150_000, 0, { convId: 'up-shift', stepIndex: 5 });
+    remUp = r4(remUp - 0.015);
+    const fhAfterUp = gemFh(env.obs(upTr, { fetchedAtMs: (tu += 20_000), gem5h: remUp, gemWk: remUp, email: 'up@example.com' }));
+    assert.equal(fhAfterUp.unattributedUsedPct, unattrBefore);
+    assert.equal(r4(fhAfterUp.myUsedPct - myBefore), 1.5);
+    assertConserved(fhAfterUp, 'upward-recal-after');
+
+    // 4. Overflowing unsettledDrops (> 6 within grace window) settles evicted drops to otherUsedPct
+    let to = env.baseMs + 60 * 60_000;
+    const ovTr = env.makeTracker({ trackerFile: path.join(env.tmpDir, 'overflow.json'), now: () => to });
+    env.obs(ovTr, { fetchedAtMs: to, gem5h: 1.0, gemWk: 1.0, email: 'ov@example.com' });
+    let fhOv = null;
+    for (let i = 1; i <= 8; i += 1) {
+      to += 2_000;
+      fhOv = gemFh(env.obs(ovTr, { fetchedAtMs: to, gem5h: r4(1.0 - i * 0.01), gemWk: r4(1.0 - i * 0.01), email: 'ov@example.com' }));
+    }
+    assert.equal(fhOv.otherUsedPct, 2, 'First 2 evicted unsettled drops must settle to otherUsedPct');
+    assert.equal(fhOv.unattributedUsedPct, 6);
+    assertConserved(fhOv, 'unsettled-overflow-eviction');
+
+    // 5. Frontend: closePools() closes popover and identityReady=false disables editor buttons
+    const { document: origDoc, window: origWin, requestAnimationFrame: origRaf } = globalThis;
+    try {
+      const body = makeMockEl('body');
+      const ids = ['quotaFooterBar', 'quotaCardsStrip', 'quotaPoolsToggleBtn', 'quotaPoolsPopover', 'quotaPoolsGrid', 'quotaPoolsCloseBtn', 'quotaFamilyCfgBtn', 'quotaFamilySummary', 'quotaFamilyEditor'];
+      const els = Object.fromEntries(ids.map((id) => [id, makeMockEl(id.endsWith('Btn') ? 'button' : 'div', id)]));
+      els.quotaPoolsPopover.hidden = true;
+      els.quotaFamilyEditor.hidden = true;
+      for (const k of ['quotaFamilyCfgBtn', 'quotaPoolsCloseBtn', 'quotaFamilySummary', 'quotaFamilyEditor', 'quotaPoolsGrid']) els.quotaPoolsPopover.appendChild(els[k]);
+      for (const k of ['quotaCardsStrip', 'quotaPoolsToggleBtn', 'quotaPoolsPopover']) els.quotaFooterBar.appendChild(els[k]);
+      body.appendChild(els.quotaFooterBar);
+
+      globalThis.document = {
+        body, activeElement: els.quotaPoolsToggleBtn, visibilityState: 'visible',
+        documentElement: { clientWidth: 480, clientHeight: 640 },
+        getElementById: (id) => els[id] || null, querySelector: () => null,
+        createElement: (tag) => makeMockEl(tag), createElementNS: (_ns, tag) => makeMockEl(tag),
+        createTextNode: (text) => ({ tagName: '#TEXT', textContent: String(text), children: [] }),
+        addEventListener: () => {}, removeEventListener: () => {},
+      };
+      globalThis.window = { innerWidth: 480, innerHeight: 640, addEventListener: () => {}, removeEventListener: () => {} };
+      globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+
+      let postHits = 0;
+      const sampleSummary = makeQuotaSummary({ fetchedAtMs: t, gem5h: 0.9, gemWk: 0.9, reset5hMs: env.reset5h, resetWkMs: env.resetWk, email: '' });
+      const cards = createQuotaCards({
+        apiFetch: async (url) => {
+          if (url.startsWith('/api/quota/family-')) { postHits += 1; return { ok: false, status: 400, json: async () => ({ errorCode: 'missing_account' }) }; }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              source: 'official_statusline',
+              fetchedAtMs: t,
+              groups: sampleSummary.groups,
+              detailedPools: buildDetailedQuotaPools(sampleSummary, null).detailedPools,
+              familyQuota: { accountKey: '', identityReady: false, budget: { ...DEFAULT_FAMILY_BUDGET }, overallBudgetStatus: 'ok', maxBudgetRatioPct: 0 },
+            }),
+          };
+        },
+        t: createTranslator('zh-CN'),
+        deferStart: true,
+      });
+
+      await cards.refresh({ force: false });
+      els.quotaPoolsToggleBtn.dispatch('click');
+      assert.equal(els.quotaPoolsPopover.hidden, false);
+      els.quotaFamilyCfgBtn.dispatch('click');
+      const controls = els.quotaFamilyEditor.querySelectorAll();
+      assert.ok(controls.length > 0);
+      assert.ok(controls.every((el) => el.disabled === true), 'All editor controls must be disabled when identityReady=false');
+      controls.find((el) => el.getAttribute?.('data-focus-key') === 'toggle-enabled')?.dispatch('click');
+      await sleep(15);
+      assert.equal(postHits, 0, 'Disabled controls must not issue POST requests');
+
+      cards.closePools();
+      assert.equal(els.quotaPoolsPopover.hidden, true, 'closePools() must close portaled popover on tab switch');
+      cards.destroy();
+    } finally {
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  } finally {
+    await env.cleanup();
+  }
+});

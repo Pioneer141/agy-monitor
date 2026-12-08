@@ -30,6 +30,11 @@ const MAX_UNSETTLED_DROPS = 6;
 const MAX_RECONCILED_STEP_RECORDS = 512;
 const CONCURRENT_MULTIPLIER = 1.8;
 const CONCURRENT_BASE_TOLERANCE_PCT = 1.5;
+const UPWARD_RECAL_MIN_PROBES = 4;
+const UPWARD_RECAL_MAX_WINDOW_MS = 30 * 60_000;
+const UPWARD_RECAL_MIN_WORK_SPREAD = 1.5;
+const UPWARD_RECAL_MAX_REL_SPREAD = 0.15;
+const DOWNWARD_CALIBRATION_FLOOR_RATIO = 0.85;
 const LATE_STEP_GRACE_MS = 30_000;
 const LATE_STEP_LOOKBACK_MS = 15_000;
 const CARRY_WORK_TTL_MS = 5 * 60_000;
@@ -573,6 +578,7 @@ export function createFamilyQuotaTracker({
   queryLocalWorkFn = queryQuotaLocalWorkBySpecs,
   writeJsonFn = atomicWriteJson,
   isWriter = () => true,
+  onlyTrackWhenBudgetEnabled = false,
   lockWaitTimeoutMs = LOCK_WAIT_TIMEOUT_MS,
   now = () => Date.now(),
 } = {}) {
@@ -584,10 +590,13 @@ export function createFamilyQuotaTracker({
   let observedAnySnapshot = false;
   let mutationQueue = Promise.resolve();
   let backgroundPersistQueued = false;
-  const inFlightResets = new Set();
+  const inFlightResetCounts = new Map();
   const cachedWorkByKey = new Map();
+  const upwardProbesByCalKey = new Map();
 
   const canWriteBackground = () => { try { return typeof isWriter === 'function' ? Boolean(isWriter()) : true; } catch { return true; } };
+  const hasExistingTrackerFile = () => Boolean(trackerFile && fsSync.existsSync(trackerFile));
+  const isResetInFlight = (accountKey) => (inFlightResetCounts.get(accountKey) || 0) > 0;
 
   function inspectDiskState() {
     if (!trackerFile) return { status: 'missing' };
@@ -664,7 +673,7 @@ export function createFamilyQuotaTracker({
   }
 
   function runExclusiveMutation(mutateCandidate, { resetAccountKey = '' } = {}) {
-    if (resetAccountKey) inFlightResets.add(resetAccountKey);
+    if (resetAccountKey) inFlightResetCounts.set(resetAccountKey, (inFlightResetCounts.get(resetAccountKey) || 0) + 1);
     const task = mutationQueue.catch(() => {}).then(async () => {
       const lock = await acquireFileLock(lockFile, { waitTimeoutMs: lockWaitTimeoutMs });
       try {
@@ -683,7 +692,11 @@ export function createFamilyQuotaTracker({
         lock.release();
       }
     }).finally(() => {
-      if (resetAccountKey) inFlightResets.delete(resetAccountKey);
+      if (resetAccountKey) {
+        const nextCount = (inFlightResetCounts.get(resetAccountKey) || 1) - 1;
+        if (nextCount <= 0) inFlightResetCounts.delete(resetAccountKey);
+        else inFlightResetCounts.set(resetAccountKey, nextCount);
+      }
     });
     mutationQueue = task.catch(() => {});
     return task;
@@ -813,6 +826,33 @@ export function createFamilyQuotaTracker({
     return out;
   }
 
+  function settleUnsettledDrop(win, d) {
+    if (!win || !d) return;
+    const remDrop = Math.max(0, toFiniteNumber(d.remainingDrop, 0));
+    if (remDrop < 0.001) return;
+    const originalDrop = Math.max(remDrop, toFiniteNumber(d.originalDrop, remDrop));
+    const hasMatchedLocal = Boolean(d.hasMatchedLocal);
+    const matchedExpectedPct = Math.max(0, toFiniteNumber(d.matchedExpectedPct, 0));
+    const softCeiling = matchedExpectedPct * CONCURRENT_MULTIPLIER + CONCURRENT_BASE_TOLERANCE_PCT;
+    if (!hasMatchedLocal || (matchedExpectedPct > 0 && originalDrop > softCeiling)) {
+      const settleAmt = Math.min(remDrop, toFiniteNumber(win.unattributedUsedPct, 0));
+      if (settleAmt > 0) {
+        win.unattributedUsedPct = round4(Math.max(0, toFiniteNumber(win.unattributedUsedPct, 0) - settleAmt));
+        win.otherUsedPct = round4(clampPct(toFiniteNumber(win.otherUsedPct, 0) + settleAmt));
+      }
+    }
+  }
+
+  function capUnsettledDropsWithEviction(win, list) {
+    const arr = Array.isArray(list) ? list : [];
+    if (arr.length <= MAX_UNSETTLED_DROPS) return arr;
+    const evictCount = arr.length - MAX_UNSETTLED_DROPS;
+    for (let i = 0; i < evictCount; i += 1) {
+      settleUnsettledDrop(win, arr[i]);
+    }
+    return arr.slice(evictCount);
+  }
+
   function reconcileUnsettledDrops(win, acct, planTierKey, groupKey, calKind, workEntry, nowCheckMs, expectedPoolSig = '') {
     if (!win || !Array.isArray(win.unsettledDrops) || !win.unsettledDrops.length) return false;
     const dbOk = workEntry?.dbOk !== false;
@@ -837,14 +877,7 @@ export function createFamilyQuotaTracker({
       let matchedExpectedPct = Math.max(0, toFiniteNumber(d.matchedExpectedPct, 0));
 
       if (nowCheckMs >= toPositiveMs(d.expiresAtMs, 0)) {
-        const softCeiling = matchedExpectedPct * CONCURRENT_MULTIPLIER + CONCURRENT_BASE_TOLERANCE_PCT;
-        if (!hasMatchedLocal || (matchedExpectedPct > 0 && originalDrop > softCeiling)) {
-          const settleAmt = Math.min(remDrop, toFiniteNumber(win.unattributedUsedPct, 0));
-          if (settleAmt > 0) {
-            win.unattributedUsedPct = round4(Math.max(0, toFiniteNumber(win.unattributedUsedPct, 0) - settleAmt));
-            win.otherUsedPct = round4(clampPct(toFiniteNumber(win.otherUsedPct, 0) + settleAmt));
-          }
-        }
+        settleUnsettledDrop(win, { remainingDrop: remDrop, originalDrop, hasMatchedLocal, matchedExpectedPct });
         changed = true;
         continue;
       }
@@ -887,14 +920,51 @@ export function createFamilyQuotaTracker({
       }
     }
 
-    win.unsettledDrops = stillPending.slice(-MAX_UNSETTLED_DROPS);
+    win.unsettledDrops = capUnsettledDropsWithEviction(win, stillPending);
     recordAndPruneConsumedSteps(win, newlyConsumed, refSnapTs);
     if (changed) win.windowRev = Math.max(1, Math.round(Number(win.windowRev) || 1)) + 1;
     return changed;
   }
 
+  function recordUpwardCalibrationProbe(acct, accountKey, planTierKey, groupKey, calKind, cal, deltaDrop, effectiveWork, fetchedAtMs) {
+    if (effectiveWork < MIN_WORK_FOR_CALIBRATION || !cal || !(cal.pctPerUsd > 0)) return;
+    const ratio = deltaDrop / effectiveWork;
+    if (!Number.isFinite(ratio) || ratio <= cal.pctPerUsd || ratio > 10_000) return;
+    const probeKey = `${accountKey}:${planTierKey}:${groupKey}:${calKind}`;
+    const prev = Array.isArray(upwardProbesByCalKey.get(probeKey)) ? upwardProbesByCalKey.get(probeKey) : [];
+    const next = prev.filter((p) => p.atMs <= fetchedAtMs && fetchedAtMs - p.atMs <= UPWARD_RECAL_MAX_WINDOW_MS);
+    next.push({ work: effectiveWork, ratio, atMs: fetchedAtMs });
+    if (next.length >= UPWARD_RECAL_MIN_PROBES) {
+      const recent = next.slice(-UPWARD_RECAL_MIN_PROBES);
+      const works = recent.map((p) => p.work);
+      const ratios = recent.map((p) => p.ratio);
+      const minW = Math.min(...works);
+      const maxW = Math.max(...works);
+      const minR = Math.min(...ratios);
+      const maxR = Math.max(...ratios);
+      const medR = computeMedian(ratios);
+      if (
+        minW > 0 &&
+        maxW / minW >= UPWARD_RECAL_MIN_WORK_SPREAD &&
+        medR !== null &&
+        medR > cal.pctPerUsd &&
+        (maxR - minR) / medR <= UPWARD_RECAL_MAX_REL_SPREAD
+      ) {
+        if (Array.isArray(cal.rateSamples) && cal.rateSamples.length > 2) {
+          cal.rateSamples = cal.rateSamples.slice(-2);
+        }
+        for (const p of recent) {
+          recordCalibrationSample(acct, planTierKey, groupKey, calKind, p.ratio * p.work, p.work, p.atMs);
+        }
+        upwardProbesByCalKey.delete(probeKey);
+        return;
+      }
+    }
+    upwardProbesByCalKey.set(probeKey, next.slice(-6));
+  }
+
   function attributeDrop({
-    acct, planTierKey, groupKey, calKind, deltaDrop, effectiveWork, dbOk,
+    acct, accountKey = '', planTierKey, groupKey, calKind, deltaDrop, effectiveWork, dbOk,
     latestPendingStepAtMs, prevFetchedAtMs, fetchedAtMs, accountSwitched,
     idlePollsSinceStep, allowDeferUnsettled = true,
   }) {
@@ -914,6 +984,7 @@ export function createFamilyQuotaTracker({
 
     const cal = peekCalibrationBucket(acct, planTierKey, groupKey, calKind);
     const hasCal = Boolean(cal && cal.pctPerUsd !== null && (cal.rateSamples?.length || 0) >= 2);
+    const probeKey = `${accountKey}:${planTierKey}:${groupKey}:${calKind}`;
     const isStaleIdleWork =
       prevFetchedAtMs > 0 && latestPendingStepAtMs > 0 && latestPendingStepAtMs < prevFetchedAtMs &&
       idlePollsSinceStep >= 2 && fetchedAtMs - latestPendingStepAtMs > STALE_PENDING_IDLE_MS;
@@ -922,14 +993,21 @@ export function createFamilyQuotaTracker({
       const expected = effectiveWork * cal.pctPerUsd;
       const softCeiling = expected * CONCURRENT_MULTIPLIER + CONCURRENT_BASE_TOLERANCE_PCT;
       if (!isStaleIdleWork && deltaDrop <= expected + 0.0001) {
+        upwardProbesByCalKey.delete(probeKey);
         const matchedWork = cal.pctPerUsd > 0 ? Math.min(effectiveWork, deltaDrop / cal.pctPerUsd) : effectiveWork;
         const isPartialSplit = expected >= deltaDrop * 1.4 && effectiveWork - matchedWork >= MIN_WORK_FOR_CALIBRATION;
-        if (!isPartialSplit) recordCalibrationSample(acct, planTierKey, groupKey, calKind, deltaDrop, effectiveWork, fetchedAtMs);
+        if (!isPartialSplit && deltaDrop >= expected * DOWNWARD_CALIBRATION_FLOOR_RATIO) {
+          recordCalibrationSample(acct, planTierKey, groupKey, calKind, deltaDrop, effectiveWork, fetchedAtMs);
+        }
         return res(deltaDrop, 0, 0, isPartialSplit ? matchedWork : effectiveWork, isPartialSplit, isPartialSplit ? 'solo_split_hop' : 'solo');
       }
       const estMy = Math.min(deltaDrop, expected);
       const excess = Math.max(0, deltaDrop - estMy);
-      if (!isStaleIdleWork && deltaDrop <= softCeiling) return res(estMy, 0, excess, effectiveWork, true, 'ambiguous_excess');
+      if (!isStaleIdleWork && deltaDrop <= softCeiling) {
+        recordUpwardCalibrationProbe(acct, accountKey, planTierKey, groupKey, calKind, cal, deltaDrop, effectiveWork, fetchedAtMs);
+        return res(estMy, 0, excess, effectiveWork, true, 'ambiguous_excess');
+      }
+      upwardProbesByCalKey.delete(probeKey);
       return res(estMy, excess, 0, effectiveWork, true, 'concurrent_est');
     }
 
@@ -964,7 +1042,7 @@ export function createFamilyQuotaTracker({
     };
   }
 
-  function observeAndEnrich(quotaSummary, detailedPools = [], tsOverride = null, { observeOnly = false, readOnlyView = false } = {}) {
+  function observeAndEnrich(quotaSummary, detailedPools = [], tsOverride = null, { observeOnly = false, readOnlyView = false, prefetchedWork = null } = {}) {
     syncFromDiskIfChanged();
     const nowMs = toPositiveMs(tsOverride, 0) || now();
     const pools = Array.isArray(detailedPools) ? detailedPools : [];
@@ -984,17 +1062,18 @@ export function createFamilyQuotaTracker({
         observedAnySnapshot = true;
         const prevSnapTs = toPositiveMs(state.activeAccountLastSnapshotMs, 0);
         if (fetchedAtMs >= prevSnapTs) {
+          const shouldPersist = !onlyTrackWhenBudgetEnabled || hasExistingTrackerFile();
           if (state.activeAccountKey) {
             state.activeAccountKey = '';
             state.activeAccountSinceMs = 0;
             state.activeAccountLastSnapshotMs = Math.max(fetchedAtMs, prevSnapTs + 1);
             state.activeAccountEpoch = Math.max(0, Math.round(Number(state.activeAccountEpoch) || 0)) + 1;
             state.updatedAtMs = nowMs;
-            void scheduleBackgroundPersist();
+            if (shouldPersist) void scheduleBackgroundPersist();
           } else if (fetchedAtMs > prevSnapTs) {
             state.activeAccountLastSnapshotMs = fetchedAtMs;
             state.updatedAtMs = nowMs;
-            void scheduleBackgroundPersist();
+            if (shouldPersist) void scheduleBackgroundPersist();
           }
         }
       }
@@ -1006,9 +1085,12 @@ export function createFamilyQuotaTracker({
 
     if (!quotaSummary.stale && !readOnlyView) observedAnySnapshot = true;
     const planTierKey = normalizePlanTierKey(quotaSummary);
-    const effectiveReadOnly = Boolean(readOnlyView) || inFlightResets.has(accountKey);
-    const acct = effectiveReadOnly
-      ? state.accounts[accountKey] || { budget: null, resetAtMs: 0, resetEpoch: 0, groups: {}, calibration: {} }
+    const effectiveReadOnly = Boolean(readOnlyView) || isResetInFlight(accountKey);
+    const existingAcct = state.accounts[accountKey] || null;
+    const preBudget = resolveAccountBudget(existingAcct);
+    const skipTrackingBecauseDisabled = Boolean(onlyTrackWhenBudgetEnabled) && !preBudget.enabled;
+    const acct = effectiveReadOnly || skipTrackingBecauseDisabled
+      ? existingAcct || { budget: null, resetAtMs: 0, resetEpoch: 0, groups: {}, calibration: {} }
       : ensureAccountIn(state, accountKey);
     const budget = resolveAccountBudget(acct);
     const isStale = Boolean(quotaSummary.stale) || effectiveReadOnly;
@@ -1028,6 +1110,17 @@ export function createFamilyQuotaTracker({
         dirty = true;
       }
       if (fetchedAtMs > prevActiveSnapMs) { state.activeAccountLastSnapshotMs = fetchedAtMs; dirty = true; }
+    }
+
+    if (skipTrackingBecauseDisabled) {
+      if (dirty && !effectiveReadOnly && hasExistingTrackerFile()) {
+        state.updatedAtMs = nowMs;
+        void scheduleBackgroundPersist();
+      }
+      return observeOnly ? null : {
+        detailedPools: pools,
+        familyQuota: { accountKey, identityReady: true, budget, overallBudgetStatus: 'ok', maxBudgetRatioPct: 0 },
+      };
     }
 
     const activeAccountSinceMs = toPositiveMs(state.activeAccountSinceMs, 0);
@@ -1106,7 +1199,8 @@ export function createFamilyQuotaTracker({
       }
 
       const workCacheKey = `${accountKey}|${specKey}|${fetchedAtMs}|${poolSignature}`;
-      if (action !== 'noop' || (!effectiveReadOnly && !cachedWorkByKey.has(workCacheKey))) needsSqliteScan = true;
+      const actionNeedsScan = action !== 'noop' && !(observeOnly && action === 'baseline');
+      if (actionNeedsScan || (!observeOnly && !effectiveReadOnly && !cachedWorkByKey.has(workCacheKey))) needsSqliteScan = true;
       windowPlans.push({ specKey, workCacheKey, groupKey, windowKind, calKind, bucket, remPct, currResetMs, prevWin, action, resetAmbiguous, poolChanged, poolSignature, sinceMs, pendingSinceMs, reconcileSinceMs, includePools });
     }
 
@@ -1118,14 +1212,16 @@ export function createFamilyQuotaTracker({
     let workBySpec = {};
     let queryFailed = false;
     if (cacheDbPath && needsSqliteScan && windowPlans.length > 0) {
-      const specsToQuery = windowPlans.filter((wp) => wp.action !== 'noop' || !cachedWorkByKey.has(wp.workCacheKey));
+      const specsToQuery = windowPlans.filter((wp) => {
+        const needs = wp.action !== 'noop' && !(observeOnly && wp.action === 'baseline');
+        return needs || (!observeOnly && !cachedWorkByKey.has(wp.workCacheKey));
+      });
       if (specsToQuery.length > 0) {
         try {
-          workBySpec = queryLocalWorkFn(
-            cacheDbPath,
-            specsToQuery.map((wp) => ({ key: wp.specKey, sinceMs: wp.sinceMs, pendingSinceMs: wp.pendingSinceMs, reconcileSinceMs: wp.reconcileSinceMs, includePools: wp.includePools })),
-            fetchedAtMs,
-          );
+          const specPayload = specsToQuery.map((wp) => ({ key: wp.specKey, sinceMs: wp.sinceMs, pendingSinceMs: wp.pendingSinceMs, reconcileSinceMs: wp.reconcileSinceMs, includePools: wp.includePools }));
+          workBySpec = prefetchedWork
+            ? queryLocalWorkFn(cacheDbPath, specPayload, fetchedAtMs, { prefetched: prefetchedWork })
+            : queryLocalWorkFn(cacheDbPath, specPayload, fetchedAtMs);
           for (const wp of specsToQuery) {
             if (workBySpec[wp.specKey]) {
               cachedWorkByKey.set(wp.workCacheKey, workBySpec[wp.specKey]);
@@ -1165,7 +1261,7 @@ export function createFamilyQuotaTracker({
           });
         } else {
           const attr = attributeDrop({
-            acct, planTierKey, groupKey: wp.groupKey, calKind: wp.calKind, deltaDrop: initialDrop,
+            acct, accountKey, planTierKey, groupKey: wp.groupKey, calKind: wp.calKind, deltaDrop: initialDrop,
             effectiveWork: pendingWork, dbOk, latestPendingStepAtMs, prevFetchedAtMs: wp.sinceMs,
             fetchedAtMs, accountSwitched, idlePollsSinceStep: 0, allowDeferUnsettled: false,
           });
@@ -1216,7 +1312,7 @@ export function createFamilyQuotaTracker({
             if (netDrop >= MIN_MEANINGFUL_DROP_PCT) {
               const effectiveWork = pendingWork + carryWork;
               const attr = attributeDrop({
-                acct, planTierKey, groupKey: wp.groupKey, calKind: wp.calKind, deltaDrop: netDrop,
+                acct, accountKey, planTierKey, groupKey: wp.groupKey, calKind: wp.calKind, deltaDrop: netDrop,
                 effectiveWork, dbOk, latestPendingStepAtMs, prevFetchedAtMs: prevFetchTs, fetchedAtMs,
                 accountSwitched, idlePollsSinceStep: Number(win.idlePollsSinceStep || 0), allowDeferUnsettled: true,
               });
@@ -1225,7 +1321,10 @@ export function createFamilyQuotaTracker({
               win.unattributedUsedPct = round4(clampPct(toFiniteNumber(win.unattributedUsedPct, 0) + attr.unattrDelta));
               if (attr.consumedWork > 0) recordAndPruneConsumedSteps(win, collectPendingStepEntries(workEntry, wp.pendingSinceMs, fetchedAtMs), fetchedAtMs);
               if (attr.unsettledDrop) {
-                win.unsettledDrops = [...(Array.isArray(win.unsettledDrops) ? win.unsettledDrops : []), { ...attr.unsettledDrop, poolSignature: win.poolSignature }].slice(-MAX_UNSETTLED_DROPS);
+                win.unsettledDrops = capUnsettledDropsWithEviction(win, [
+                  ...(Array.isArray(win.unsettledDrops) ? win.unsettledDrops : []),
+                  { ...attr.unsettledDrop, poolSignature: win.poolSignature },
+                ]);
               }
               if (attr.estimated) win.hasEstimatedSegments = true;
               win.idlePollsSinceStep = 0;
@@ -1335,6 +1434,17 @@ export function createFamilyQuotaTracker({
     },
     hasObservedLiveSnapshot: () => { syncFromDiskIfChanged(); return observedAnySnapshot || toPositiveMs(state.activeAccountLastSnapshotMs, 0) > 0; },
     getDiskGuardError: () => { syncFromDiskIfChanged(); return diskGuardError; },
+    isOnlyTrackWhenEnabled: () => Boolean(onlyTrackWhenBudgetEnabled),
+    hasAnyEnabledBudget: () => {
+      syncFromDiskIfChanged();
+      return Object.values(state.accounts || {}).some((acct) => resolveAccountBudget(acct).enabled);
+    },
+    hasTrackedGroups: (accountKey = '') => {
+      syncFromDiskIfChanged();
+      const key = accountKey ? normalizeAccountId(accountKey) : state.activeAccountKey || '';
+      const groups = key ? state.accounts[key]?.groups : null;
+      return Boolean(groups && Object.keys(groups).length > 0);
+    },
     getBudget: (accountKey = '') => {
       syncFromDiskIfChanged();
       const key = accountKey ? normalizeAccountId(accountKey) : state.activeAccountKey || '';

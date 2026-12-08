@@ -1060,6 +1060,7 @@ export function createHudTelemetryPublisher(
           if (
             familyQuotaTracker &&
             typeof familyQuotaTracker.observeAndEnrich === 'function' &&
+            (!familyQuotaTracker.isOnlyTrackWhenEnabled?.() || familyQuotaTracker.hasAnyEnabledBudget?.()) &&
             liveQuota?.ok &&
             !liveQuota.disabled &&
             !liveQuota.stale &&
@@ -1893,7 +1894,8 @@ export function createMonitorHandlers({
       if (!getAntiBanPolicy(prefs).blockAccounts) {
         void accounts.syncActiveAccountQuotaFromLive(summary).catch(() => {});
       }
-      const burnStats = queryQuotaPoolBurnStats(resolvedPaths.cacheDbPath);
+      const burnNowMs = Math.max(Date.now(), Number(summary.fetchedAtMs) || 0);
+      const burnStats = queryQuotaPoolBurnStats(resolvedPaths.cacheDbPath, burnNowMs, { includeStepRows: true });
       const enriched = buildDetailedQuotaPools(summary, burnStats);
       const cachedEmail =
         summary.source === 'official_local_ls' && typeof quota.getCachedUserEmail === 'function'
@@ -1919,7 +1921,9 @@ export function createMonitorHandlers({
           if (oldest) lastLiveQuotaByAccount.delete(oldest);
         }
       }
-      const tracked = familyTracker.observeAndEnrich(effectiveSummary, enriched.detailedPools);
+      const tracked = familyTracker.observeAndEnrich(effectiveSummary, enriched.detailedPools, null, {
+        prefetchedWork: burnStats,
+      });
       return {
         ...summary,
         groups: enriched.groups,
@@ -3014,11 +3018,17 @@ export function createMonitorHandlers({
     });
   };
 
-  const runFamilyRoute = async (accountKey, execMutation, fallbackMsg) => {
+  const runFamilyRoute = async (accountKey, execMutation, fallbackMsg, { seedBaselineOnEnable = false } = {}) => {
     const bound = resolveAuthoritativeAccountKey(accountKey);
     if (!bound.ok) return errorResponse(ResponseCtor, bound.status, bound.error, { errorCode: bound.errorCode });
     try {
       const res = await execMutation({ accountKey: bound.accountKey, expectedIdentityEpoch: bound.expectedIdentityEpoch, requireActiveMatch: bound.requireActiveMatch });
+      if (seedBaselineOnEnable && res?.budget?.enabled && !familyTracker.hasTrackedGroups?.(res.accountKey)) {
+        const cached = lastLiveQuotaByAccount.get(res.accountKey);
+        if (cached?.summary?.ok && !cached.summary.disabled && cached.summary.groups?.length && Array.isArray(cached.detailedPools)) {
+          familyTracker.observeAndEnrich(cached.summary, cached.detailedPools, null, { observeOnly: true });
+        }
+      }
       const refreshed = reEnrichReadOnlyForAccount(res.accountKey);
       return { ok: true, accountKey: res.accountKey, budget: res.budget, ...(refreshed ? { detailedPools: refreshed.detailedPools, familyQuota: refreshed.familyQuota } : {}) };
     } catch (err) {
@@ -3029,7 +3039,7 @@ export function createMonitorHandlers({
   register('POST', '/api/quota/family-budget', async (data = {}) => {
     const validated = validateBudgetInput(data);
     if (!validated.ok) return errorResponse(ResponseCtor, 400, validated.error || '预算参数无效', { errorCode: validated.errorCode || 'invalid_payload' });
-    return runFamilyRoute(data.accountKey, (opts) => familyTracker.updateBudget(validated.value, opts), '保存共享预算失败，请检查本地数据目录权限');
+    return runFamilyRoute(data.accountKey, (opts) => familyTracker.updateBudget(validated.value, opts), '保存共享预算失败，请检查本地数据目录权限', { seedBaselineOnEnable: true });
   });
 
   register('POST', '/api/quota/family-reset', async (data = {}) =>
@@ -4949,6 +4959,7 @@ export async function startSidecarServer({
     trackerFile: paths.familyQuotaTrackerFile,
     cacheDbPath: paths.cacheDbPath,
     isWriter: isOwnerActive,
+    onlyTrackWhenBudgetEnabled: true,
   });
   const resolveLatestCdpState = async () => {
     const [themes, prefs] = await Promise.all([storage.getThemes(), storage.getPrefs()]);
@@ -5418,6 +5429,7 @@ export async function startSidecarServer({
           // Ignore companion shutdown error
         }
       }
+      await sharedFamilyQuotaTracker.flush().catch(() => {});
       await worker.stop();
       await app.close();
     })();

@@ -2439,7 +2439,7 @@ function createEmptyPoolAcc() {
  * Aggregate 1h / 5h / 7d local burn stats by 4 detailed quota pools and 2 parent pools.
  * Strictly local read-only query against telemetry_cache.db.
  */
-export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
+export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now(), { includeStepRows = false } = {}) {
   const pools = {
     gemini_standard: createEmptyPoolAcc(),
     gemini_argon: createEmptyPoolAcc(),
@@ -2450,19 +2450,25 @@ export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
     gemini: createEmptyPoolAcc(),
     gpt_claude: createEmptyPoolAcc(),
   };
+  const cutoff7d = Math.max(0, nowMs - 7 * DAY_MS);
+  const stepRows = includeStepRows ? [] : null;
 
   const db = openReadOnlyCacheDb(cacheDbPath);
-  if (!db) return { pools, parents, nowMs };
+  if (!db) {
+    return includeStepRows
+      ? { pools, parents, nowMs, dbOk: false, stepRows: [], stepRowsMinMs: cutoff7d }
+      : { pools, parents, nowMs };
+  }
   try {
-    const cutoff7d = Math.max(0, nowMs - 7 * DAY_MS);
     const cutoff5h = Math.max(0, nowMs - 5 * 3600 * 1000);
     const cutoff1h = Math.max(0, nowMs - 3600 * 1000);
     const hasUpstream = dbHasUpstreamModelCols(db, cacheDbPath);
     const upstreamExpr = hasUpstream ? 'upstream_model' : 'NULL AS upstream_model';
+    const idCols = includeStepRows ? 'conv_id, step_index, ' : '';
 
     const rows = db
       .prepare(
-        `SELECT created_at_ms, model, ${upstreamExpr},
+        `SELECT ${idCols}created_at_ms, model, ${upstreamExpr},
                 input_tokens, cache_read_tokens, output_tokens
          FROM step_ledger
          WHERE step_type = 'PLANNER_RESPONSE'
@@ -2486,6 +2492,17 @@ export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
       const costUsd =
         (uIn * rates.uncached + cRead * rates.cacheRead + out * rates.output) / 1_000_000;
 
+      if (stepRows) {
+        stepRows.push({
+          id: `${String(r.conv_id || '')}:${Number(r.step_index || 0)}`,
+          ts,
+          poolKey,
+          costUsd,
+          weightedTok,
+          totalTok,
+        });
+      }
+
       const addTo = (acc) => {
         acc.tokens7d += totalTok;
         acc.cost7dUsd += costUsd;
@@ -2506,9 +2523,13 @@ export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
       addTo(pools[poolKey]);
       addTo(parents[parentKey]);
     }
-    return { pools, parents, nowMs };
+    return includeStepRows
+      ? { pools, parents, nowMs, dbOk: true, stepRows, stepRowsMinMs: cutoff7d }
+      : { pools, parents, nowMs };
   } catch {
-    return { pools, parents, nowMs };
+    return includeStepRows
+      ? { pools, parents, nowMs, dbOk: false, stepRows: [], stepRowsMinMs: cutoff7d }
+      : { pools, parents, nowMs };
   } finally {
     try {
       db.close();
@@ -2518,12 +2539,34 @@ export function queryQuotaPoolBurnStats(cacheDbPath, nowMs = Date.now()) {
   }
 }
 
+function accumulateWorkRowIntoSpecs(normalizedSpecs, { id, ts, poolKey, costUsd, weightedTok, totalTok }) {
+  for (const spec of normalizedSpecs) {
+    if (!spec.poolSet.has(poolKey)) continue;
+    const acc = spec.bucket;
+    if (ts >= spec.sinceMs) {
+      acc.costUsd += costUsd; acc.weightedTokens += weightedTok; acc.tokens += totalTok; acc.calls += 1;
+      if (ts > acc.latestStepAtMs) acc.latestStepAtMs = ts;
+      const sub = acc.byPool[poolKey];
+      if (sub) { sub.costUsd += costUsd; sub.weightedTokens += weightedTok; sub.tokens += totalTok; sub.calls += 1; }
+    }
+    if (ts > spec.pendingSinceMs) {
+      acc.pendingCostUsd += costUsd; acc.pendingWeightedTokens += weightedTok; acc.pendingTokens += totalTok; acc.pendingCalls += 1;
+      if (ts > acc.latestPendingStepAtMs) acc.latestPendingStepAtMs = ts;
+      acc.pendingStepIds.push(id);
+      acc.pendingSteps.push({ id, ts });
+    }
+    if (spec.reconcileSinceMs > 0 && ts >= spec.reconcileSinceMs) {
+      acc.reconcileSteps.push({ id, ts, costUsd, weightedTokens: weightedTok });
+    }
+  }
+}
+
 /**
  * Query local step_ledger work totals (costUsd, weightedTokens, tokens, calls)
  * for multiple named tracking specs `{ key, sinceMs, pendingSinceMs, reconcileSinceMs, includePools }`
- * in a single read-only SQLite pass. Used by the shared family-quota attribution tracker.
+ * in a single read-only SQLite pass (or reuse prefetched rows from queryQuotaPoolBurnStats).
  */
-export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date.now()) {
+export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date.now(), { prefetched = null } = {}) {
   const result = {};
   const normalizedSpecs = [];
   let minSinceMs = Infinity;
@@ -2550,6 +2593,21 @@ export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date
   }
   if (!normalizedSpecs.length || !Number.isFinite(minSinceMs)) return result;
 
+  const queryMinMs = Math.max(0, Math.min(nowMs, minSinceMs));
+  if (
+    prefetched &&
+    prefetched.dbOk === true &&
+    Array.isArray(prefetched.stepRows) &&
+    Number.isFinite(Number(prefetched.stepRowsMinMs)) &&
+    Number(prefetched.stepRowsMinMs) <= queryMinMs
+  ) {
+    for (const row of prefetched.stepRows) {
+      if (row.ts < queryMinMs || row.ts > nowMs) continue;
+      accumulateWorkRowIntoSpecs(normalizedSpecs, row);
+    }
+    return result;
+  }
+
   const db = openReadOnlyCacheDb(cacheDbPath);
   if (!db) {
     for (const spec of normalizedSpecs) spec.bucket.dbOk = false;
@@ -2561,7 +2619,7 @@ export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date
       `SELECT conv_id, step_index, created_at_ms, model, ${upstreamExpr}, input_tokens, cache_read_tokens, output_tokens
        FROM step_ledger
        WHERE step_type = 'PLANNER_RESPONSE' AND created_at_ms >= ? AND created_at_ms <= ?`
-    ).all(Math.max(0, Math.min(nowMs, minSinceMs)), nowMs);
+    ).all(queryMinMs, nowMs);
 
     for (const r of rows) {
       const effModel = String(r.upstream_model || r.model || '').trim();
@@ -2575,27 +2633,8 @@ export function queryQuotaLocalWorkBySpecs(cacheDbPath, specs = [], nowMs = Date
       const weightedTok = uIn + Math.round(cRead * 0.1) + out * 4;
       const rates = resolveModelPricingRates(effModel, ts);
       const costUsd = (uIn * rates.uncached + cRead * rates.cacheRead + out * rates.output) / 1_000_000;
-      const stepId = `${String(r.conv_id || '')}:${Number(r.step_index || 0)}`;
-
-      for (const spec of normalizedSpecs) {
-        if (!spec.poolSet.has(poolKey)) continue;
-        const acc = spec.bucket;
-        if (ts >= spec.sinceMs) {
-          acc.costUsd += costUsd; acc.weightedTokens += weightedTok; acc.tokens += totalTok; acc.calls += 1;
-          if (ts > acc.latestStepAtMs) acc.latestStepAtMs = ts;
-          const sub = acc.byPool[poolKey];
-          if (sub) { sub.costUsd += costUsd; sub.weightedTokens += weightedTok; sub.tokens += totalTok; sub.calls += 1; }
-        }
-        if (ts > spec.pendingSinceMs) {
-          acc.pendingCostUsd += costUsd; acc.pendingWeightedTokens += weightedTok; acc.pendingTokens += totalTok; acc.pendingCalls += 1;
-          if (ts > acc.latestPendingStepAtMs) acc.latestPendingStepAtMs = ts;
-          acc.pendingStepIds.push(stepId);
-          acc.pendingSteps.push({ id: stepId, ts });
-        }
-        if (spec.reconcileSinceMs > 0 && ts >= spec.reconcileSinceMs) {
-          acc.reconcileSteps.push({ id: stepId, ts, costUsd, weightedTokens: weightedTok });
-        }
-      }
+      const id = `${String(r.conv_id || '')}:${Number(r.step_index || 0)}`;
+      accumulateWorkRowIntoSpecs(normalizedSpecs, { id, ts, poolKey, costUsd, weightedTok, totalTok });
     }
     return result;
   } catch {

@@ -261,10 +261,10 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     poolsToggleBtn.classList.toggle("is-budget-warn", status === "warn");
     poolsToggleBtn.classList.toggle("is-budget-over", status === "over");
     poolsToggleBtn.title = status === "over"
-      ? tr("quota.fourPoolsTitleOver", "个人共享额度已超预算上限，点击展开四池详情")
+      ? tr("quota.fourPoolsTitleOver", "本机共享估算已超预算上限，点击展开四池详情")
       : status === "warn"
-        ? tr("quota.fourPoolsTitleWarn", "个人共享额度临近预算上限，点击展开四池详情")
-        : tr("quota.fourPoolsTitleDefault", "展开查看细分四池配额、个人共享占比与预计可用时长");
+        ? tr("quota.fourPoolsTitleWarn", "本机共享估算临近预算上限，点击展开四池详情")
+        : tr("quota.fourPoolsTitleDefault", "展开查看细分四池配额、本机估算占比与预计可用时长");
   }
 
   function ensurePoolsPopoverPortaled() {
@@ -493,11 +493,21 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     if (!familyEditorEl) return;
     const activeFocusKey = restoreFocusKey || (document.activeElement && familyEditorEl.contains(document.activeElement) ? document.activeElement.getAttribute?.("data-focus-key") || "" : "");
     const focusMap = new Map();
+    const identityBlocked = Boolean(state.familyQuota) && state.familyQuota.identityReady === false;
     const makeBtn = (fk, cls, text, onClick) => {
       const btn = document.createElement("button");
       btn.type = "button"; btn.className = cls; btn.textContent = text;
       btn.setAttribute("data-focus-key", fk); focusMap.set(fk, btn);
-      btn.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+      if (identityBlocked) {
+        btn.disabled = true;
+        btn.setAttribute("disabled", "true");
+        btn.title = tr("quota.familyErrMissingAccount", "尚未识别当前账号");
+      }
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        onClick();
+      });
       return btn;
     };
     const makeCapInput = (fk, label, val) => {
@@ -506,6 +516,10 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
       const inp = document.createElement("input");
       inp.type = "number"; inp.min = "1"; inp.max = "100"; inp.step = "1"; inp.value = String(val);
       inp.className = "quota-family-num-input is-mono"; inp.setAttribute("data-focus-key", fk);
+      if (identityBlocked) {
+        inp.disabled = true;
+        inp.setAttribute("disabled", "true");
+      }
       focusMap.set(fk, inp); inp.addEventListener("click", (e) => e.stopPropagation());
       grp.appendChild(inp); grp.appendChild(document.createTextNode("%"));
       return { grp, inp };
@@ -700,16 +714,16 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
 
         const row5h = buildPersonalShareRow({
           labelText: ps.sharedWithParent
-            ? tr("quota.familyParentMy5h", "主池我5h")
-            : tr("quota.familyMy5h", "我5h"),
+            ? tr("quota.familyParentMy5h", "主池本机5h")
+            : tr("quota.familyMy5h", "本机5h"),
           winData: ps.fiveHour,
           sharedWithParent: ps.sharedWithParent,
           subSharePct: ps.subShare5hPct,
         });
         const rowWk = buildPersonalShareRow({
           labelText: ps.sharedWithParent
-            ? tr("quota.familyParentMyWeekly", "主池我周")
-            : tr("quota.familyMyWeekly", "我周"),
+            ? tr("quota.familyParentMyWeekly", "主池本机周")
+            : tr("quota.familyMyWeekly", "本机周"),
           winData: ps.weekly,
           sharedWithParent: ps.sharedWithParent,
           subSharePct: ps.subShareWeeklyPct,
@@ -1325,6 +1339,7 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     refresh,
     setEnabled,
     isEnabled: () => enabled,
+    closePools: () => setPoolsOpen(false, { restoreFocus: false }),
     notifyTokenActivity,
     setTranslator(nextT) {
       translator = nextT;

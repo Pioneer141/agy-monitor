@@ -341,6 +341,9 @@ export function mountMonitorApp() {
 
   const subnav = initSubnavTabs(cleanups, (tabKey) => {
     hideAntiBanLockTooltip?.();
+    if (tabKey !== "general") {
+      components.quotaCards?.closePools?.();
+    }
     components.masteryHub?.setTabActive?.(tabKey === "mastery");
     components.accountsHub?.setTabActive?.(tabKey === "accounts");
     components.boostHub?.setTabActive?.(tabKey === "boost");
